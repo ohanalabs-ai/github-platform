@@ -58,6 +58,9 @@ test("platforms csv", () => {
   assert.deepEqual(parsePlatforms(" linux/amd64, linux/arm64 ,"), ["linux/amd64", "linux/arm64"]);
   assert.deepEqual(platformDiff(["linux/amd64", "linux/arm64"], ["linux/amd64"]), { missing: ["linux/arm64"], extra: [] });
   assert.deepEqual(platformDiff(["linux/amd64"], ["linux/amd64", "linux/arm64"]), { missing: [], extra: ["linux/arm64"] });
+  // a distroless base's arm64 is linux/arm64/v8: the same platform as a requested linux/arm64
+  assert.deepEqual(platformDiff(["linux/amd64", "linux/arm64"], ["linux/amd64", "linux/arm64/v8"]), { missing: [], extra: [] });
+  assert.deepEqual(platformDiff(["linux/arm/v7"], ["linux/arm/v6"]), { missing: ["linux/arm/v7"], extra: ["linux/arm/v6"] });
 });
 
 test("layout root: exactly one sha256 manifest", () => {

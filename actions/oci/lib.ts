@@ -113,8 +113,15 @@ export function configPlatform(configJson: string): string {
 }
 
 /** Requested platforms that the built image does not contain, and built ones nobody asked for. */
+/** linux/arm64/v8 is linux/arm64 (v8 is arm64's default variant, OCI image-index spec); everything else as is. */
+export function normalizePlatform(p: string): string {
+  return p.replace(/^([^/]+)\/arm64\/v8$/, "$1/arm64");
+}
+
 export function platformDiff(requested: string[], built: string[]): { missing: string[]; extra: string[] } {
-  return { missing: requested.filter((p) => !built.includes(p)), extra: built.filter((p) => !requested.includes(p)) };
+  const r = requested.map(normalizePlatform);
+  const b = built.map(normalizePlatform);
+  return { missing: requested.filter((p) => !b.includes(normalizePlatform(p))), extra: built.filter((p) => !r.includes(normalizePlatform(p))) };
 }
 
 // ---- SLSA provenance predicate for the cosign (keyless) mode -----------------------------------------
