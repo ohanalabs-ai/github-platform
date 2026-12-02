@@ -15,7 +15,7 @@ without a Dockerfile (Bazel today), push it with crane, and publish it under the
 | `build.ts` | 🏗️ `bazel build` + `bazel cquery --output=files`; checks the layout (one root manifest, sha256) and the platforms |
 | `push.ts` | 📤 `crane push` of the layout to the first tag, `crane tag` for the rest, digest check |
 | `comment.ts` | 💬 the sticky `<!-- oci-meta[: suffix] -->` PR comment (PR, merged-PR ref and SLSA variants) |
-| `sbom.ts` | 🧾 the SBOM coverage gate: counts the packages in the Syft SBOM (the attested one the scan consumes), names the Go runtime, fails below `sbom-min-packages` |
+| `sbom.ts` | 🧾 the SBOM coverage gate: counts the application (language-ecosystem) packages in the Syft SBOM (the attested one the scan consumes; OS packages are kept but not counted), names the Go runtime, fails below `sbom-min-app-packages` |
 | `delete.ts` | 🗑️ the PR preview package on close |
 | `cosign.ts` | 🔏 `attestation-mode: cosign` (keyless; same SLSA predicate as the Docker workflow) |
 | `dockerhub.ts` | 🐋 optional release mirror with `crane copy` |

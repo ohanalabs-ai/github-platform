@@ -70,11 +70,14 @@ on:
         required: false
         type: string
         default: ""
-      sbom-min-packages:
+      sbom-min-app-packages:
         description: >-
           The SBOM coverage gate: fail the build when the image's SBOM (Syft, the document that is attested and that
-          docker-image-security.yaml scans) lists fewer packages than this. Catches images the scanner cannot see
-          into (e.g. a Go binary from rules_go 0.50.1, whose build info Syft cannot read). 0 turns the gate off.
+          docker-image-security.yaml scans) lists fewer APPLICATION packages than this. Application = a
+          language-ecosystem purl (golang, npm, pypi, maven, cargo, gem, nuget, …; actions/oci/sbom.ts APP_PURL_TYPES).
+          OS packages (deb/apk/rpm), Nix store paths and generic binary matches stay in the SBOM and the scan but do not
+          count, so a distroless base cannot hide an invisible binary (e.g. rules_go 0.50.1, whose build info Syft
+          cannot read). 0 turns the gate off.
         required: false
         type: string
         default: "1"
@@ -306,7 +309,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           SBOM_FILE: sbom-pr.spdx.json
-          MIN_PACKAGES: ${{ inputs.sbom-min-packages }}
+          MIN_APP_PACKAGES: ${{ inputs.sbom-min-app-packages }}
           IMAGE: ${{ steps.push.outputs.subject }}
         with:
           script: |
@@ -513,7 +516,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           SBOM_FILE: sbom-ref.spdx.json
-          MIN_PACKAGES: ${{ inputs.sbom-min-packages }}
+          MIN_APP_PACKAGES: ${{ inputs.sbom-min-app-packages }}
           IMAGE: ${{ steps.push.outputs.subject }}
         with:
           script: |
@@ -692,7 +695,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           SBOM_FILE: sbom-tag.spdx.json
-          MIN_PACKAGES: ${{ inputs.sbom-min-packages }}
+          MIN_APP_PACKAGES: ${{ inputs.sbom-min-app-packages }}
           IMAGE: ${{ steps.push.outputs.subject }}
         with:
           script: |
