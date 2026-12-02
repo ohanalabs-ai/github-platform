@@ -1,7 +1,7 @@
 // 🧾 oci sbom — the SBOM coverage gate. A builder can produce an image the SBOM tools cannot see into:
 // rules_go 0.50.1 links a Go binary whose build info carries only the Go version (no `path` line), so Syft
 // catalogs NOTHING — the image-security scan then reports 0 packages and stays green while the Go stdlib's
-// CVEs go unseen (planeodev/bazel-nix-go-service-example PR 1, 2026-12-01). This step reads the SBOM the
+// CVEs go unseen (ohanalabs-ai/bazel-nix-go-service-example PR 1, 2026-12-01). This step reads the SBOM the
 // workflow generated (Syft, anchore/sbom-action — the same document it attests and the scan consumes),
 // lists what it found, and FAILS when it holds fewer than `MIN_APP_PACKAGES` APPLICATION packages, so a blind SBOM
 // never ships silently.

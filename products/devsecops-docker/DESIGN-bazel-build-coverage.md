@@ -5,7 +5,7 @@
 | Status | **Proposed, rev. 3.1** (ready for review). The owner gave LGTM on rev. 1 (https://github.com/ohanalabs-ai/github-platform/pull/86#issuecomment-7340658150). The owner's decisions are in §17. Rev. 3 answers the round-2 egm-review (§18) and the owner's licence-check answers of 2026-12-02. `oci-build-cicd.yaml` and `actions/oci/` do not change in this PR. |
 | Issue | https://github.com/ohanalabs-ai/github-platform/issues/82 |
 | Builds on | https://github.com/ohanalabs-ai/github-platform/pull/83 (`builder: bazel`), https://github.com/ohanalabs-ai/github-platform/pull/84 (SBOM app-package gate, arm64/v8), https://github.com/ohanalabs-ai/github-platform/pull/85 (`builder: nix`, the `IMAGES` push-by-digest contract). All three are merged; main is at `bdaaa7b`. |
-| Proof | https://github.com/planeodev/bazel-nix-go-service-example/pull/5 (branch `feat/bazel-shapes-examples`) |
+| Proof | https://github.com/ohanalabs-ai/bazel-nix-go-service-example/pull/5 (branch `feat/bazel-shapes-examples`) |
 | References and vectors | [`proof/oci_layer.py`](proof/oci_layer.py) and [`proof/oci_config.py`](proof/oci_config.py), with [`proof/vectors.json`](proof/vectors.json) (§7); [`proof/licenses/`](proof/licenses/), with the licence-check reference, fixtures and expected results (§10.9) |
 | Policy record | https://github.com/planeodev/planeo-infra/pull/752: the "never GPL-3" addendum for container images |
 | Vionix | https://github.com/ohanalabs-ai/vionix-codegraph-analyzer/pull/149 (Bazel analyzer PRD), §14 |
@@ -641,7 +641,7 @@ The workflow's runtime `bazel query` is authoritative, and nothing here depends 
 
 ## 15. Examples and proof
 
-Branch `feat/bazel-shapes-examples` of https://github.com/planeodev/bazel-nix-go-service-example. Every README proof block now follows **the CI path of §5**:
+Branch `feat/bazel-shapes-examples` of https://github.com/ohanalabs-ai/bazel-nix-go-service-example. Every README proof block now follows **the CI path of §5**:
 - fetch `oci_layer.py` and `oci_config.py` at `d951c13` and check their sha256;
 - the layer, with `--platform` and `--interp`;
 - `crane append -o` to an archive, then `oci_config.py`, then `crane digest --tarball`;

@@ -310,7 +310,7 @@ and the scan consumes) and fails when it lists fewer **application** packages (l
 pypi, maven, cargo, …) — an image whose own software the scanner cannot see. OS packages (deb/apk/rpm), Nix store paths
 and generic binary matches stay in the SBOM and the scan but do not count, so a distroless base cannot mask it. Trigger: rules_go
 0.50.1 embeds only the Go version in a binary's build info, so Syft found 0 packages and the scan was green while the Go
-1.23 stdlib CVEs went unseen; rules_go 0.65.0 embeds the `path` + build settings Syft needs (`stdlib goX.Y.Z` appears). Example caller: [planeodev/bazel-nix-go-service-example](https://github.com/planeodev/bazel-nix-go-service-example).
+1.23 stdlib CVEs went unseen; rules_go 0.65.0 embeds the `path` + build settings Syft needs (`stdlib goX.Y.Z` appears). Example caller: [ohanalabs-ai/bazel-nix-go-service-example](https://github.com/ohanalabs-ai/bazel-nix-go-service-example).
 Not carried over: `free-disk-space`, `docker-review` and the compose inputs.
 
 **`builder: nix`**: `context` is the flake's directory and `nix-image-attr` (default `.#image`) must build an
@@ -319,7 +319,7 @@ matrix job builds it natively per platform (`nix-runner-amd64` = `ubuntu-24.04`,
 `ubuntu-24.04-arm`; no emulation), with Nix 2.36.0 from `cachix/install-nix-action` (installer pinned by URL + SHA-256)
 and the `/nix/store` cached by `nix-community/cache-nix-action` (GitHub Actions cache, keyed on `flake.lock`). The
 event's build job pushes each archive by digest and writes the OCI index with `crane index append`; tags, outputs and
-attestations are the same as for Bazel. Example: the `nix/` directory of planeodev/bazel-nix-go-service-example.
+attestations are the same as for Bazel. Example: the `nix/` directory of ohanalabs-ai/bazel-nix-go-service-example.
 
 **`builder: bazel-nix`**: Bazel with Nix toolchains (tweag/rules_nixpkgs). `context` is the Bazel module root that
 also holds the `flake.lock` rules_nixpkgs reads; `bazel-image-target` (default `//:image`) is ONE host-platform
@@ -329,7 +329,7 @@ installer + store cache of `builder: nix` and the pinned bazelisk/Bazel of `buil
 (`contents`/`packages: read`, no OIDC, a scrubbed Bazel environment, `bazel shutdown`). Each leg hands over its OCI
 layout and a `build-<arch>.json` claim; the event's build job re-checks the claim (digest = layout root, platform =
 config), pushes each image by digest and writes the index — the same `IMAGES` contract as nix. The Bazel cache is
-restored on every event and saved by branch pushes only. Example: `bazel-nix/` of planeodev/bazel-nix-go-service-example.
+restored on every event and saved by branch pushes only. Example: `bazel-nix/` of ohanalabs-ai/bazel-nix-go-service-example.
 
 ## Provenance note
 
