@@ -311,6 +311,14 @@ and generic binary matches stay in the SBOM and the scan but do not count, so a 
 1.23 stdlib CVEs went unseen; rules_go 0.65.0 embeds the `path` + build settings Syft needs (`stdlib goX.Y.Z` appears). Example caller: [planeodev/bazel-nix-go-service-example](https://github.com/planeodev/bazel-nix-go-service-example).
 Not carried over: `free-disk-space`, `docker-review` and the compose inputs.
 
+**`builder: nix`**: `context` is the flake's directory and `nix-image-attr` (default `.#image`) must build an
+**uncompressed** Docker image archive (`dockerTools.buildLayeredImage { …; compressor = "none"; }`). A `🧊 nix-image`
+matrix job builds it natively per platform (`nix-runner-amd64` = `ubuntu-24.04`, `nix-runner-arm64` =
+`ubuntu-24.04-arm`; no emulation), with Nix 2.36.0 from `cachix/install-nix-action` (installer pinned by URL + SHA-256)
+and the `/nix/store` cached by `nix-community/cache-nix-action` (GitHub Actions cache, keyed on `flake.lock`). The
+event's build job pushes each archive by digest and writes the OCI index with `crane index append`; tags, outputs and
+attestations are the same as for Bazel. Example: the `nix/` directory of planeodev/bazel-nix-go-service-example.
+
 ## Provenance note
 
 This is the same reusable workflow already used in production today (e.g. every PR to `vionix-proj/alohomora` produces a preview image, and merges to its default branch produce `:main`/`:main-<sha7>` tags, through this exact pipeline) — this README documents an existing, already-verified workflow under the `products/` convention; it does not change its behavior.
