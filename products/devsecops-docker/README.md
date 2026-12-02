@@ -299,8 +299,14 @@ jobs:
       image: ${{ needs.image.outputs.image_ref }}
 ```
 
-For `docker-image-attest.yaml`, pass `signer-workflow: ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml`
-(its default names the Docker builder). Example caller: [planeodev/bazel-nix-go-service-example](https://github.com/planeodev/bazel-nix-go-service-example).
+For `docker-image-attest.yaml` and `docker-scan-attest.yaml`, pass `signer-workflow: ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml`
+(their default names the Docker builder); Planeo admission (`<org>-approved-build` in planeodev/planeo-infra
+`clusters/base/hooks/policy/`) must list that builder too.
+
+**SBOM coverage gate** (`sbom-min-packages`, default `1`): every build generates the Syft SBOM (the one it attests and
+the scan consumes) and fails when it lists fewer packages — an image the scanner cannot see into. Trigger: rules_go
+0.50.1 embeds only the Go version in a binary's build info, so Syft found 0 packages and the scan was green while the Go
+1.23 stdlib CVEs went unseen; rules_go 0.65.0 embeds the `path` + build settings Syft needs (`stdlib goX.Y.Z` appears). Example caller: [planeodev/bazel-nix-go-service-example](https://github.com/planeodev/bazel-nix-go-service-example).
 Not carried over: `free-disk-space`, `docker-review` and the compose inputs.
 
 ## Provenance note
