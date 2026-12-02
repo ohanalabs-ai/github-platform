@@ -101,7 +101,9 @@ def _check_regular(path: str) -> None:
     try:
         st = os.stat(path)
     except FileNotFoundError:
-        raise LayerError(f"dangling symlink: {path} -> {os.readlink(path)}") from None
+        if os.path.islink(path):
+            raise LayerError(f"dangling symlink: {path} -> {os.readlink(path)}") from None
+        raise LayerError(f"no such file: {path}") from None
     if not stat.S_ISREG(st.st_mode):
         raise LayerError(f"special file (not a regular file, directory or symlink): {path}")
 
