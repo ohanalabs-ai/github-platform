@@ -11,18 +11,12 @@
 
 export const BUILDERS = ["bazel", "nix", "bazel-nix"] as const;
 export type Builder = (typeof BUILDERS)[number];
-/** Builders this version implements (ohanalabs-ai/github-platform#82: phase 0 = bazel, phase 1 = nix). */
-export const IMPLEMENTED: readonly Builder[] = ["bazel", "nix"];
 
 /** null when the builder can run; otherwise the error message the workflow fails with. */
 export function builderProblem(builder: string): string | null {
   const b = (builder || "").trim();
   if (!(BUILDERS as readonly string[]).includes(b)) {
     return `builder '${b}' is not one of ${BUILDERS.join(" | ")}.`;
-  }
-  if (!IMPLEMENTED.includes(b as Builder)) {
-    return `builder '${b}' is not implemented yet: this version of oci-build-cicd.yaml builds with ${IMPLEMENTED.join(", ")} only ` +
-      `(bazel-nix is a later phase of https://github.com/ohanalabs-ai/github-platform/issues/82). Use builder: bazel or nix.`;
   }
   return null;
 }

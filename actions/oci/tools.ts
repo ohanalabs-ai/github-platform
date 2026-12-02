@@ -1,6 +1,7 @@
 // 🔧 oci tools — installs the pinned build/push toolchain of oci-build-cicd.yaml on the runner:
 //   crane (pushes the image, every builder) and, for builder: bazel, bazelisk (launches the Bazel version the
-//   repo's .bazelversion names). builder: nix gets Nix from the pinned installer step in the nix-image job.
+//   repo's .bazelversion names) for builder: bazel and bazel-nix. Nix comes from the pinned installer step
+//   of the nix-image / bazel-nix-image jobs.
 // Every download is pinned by version AND SHA-256 (the tables below), retried, and fails at the fetch with
 // an ::error — never three steps later at a missing binary (github-actions-cicd skill, toolchain lessons).
 // Bazel itself is downloaded by bazelisk; BAZELISK_VERIFY_SHA256 makes bazelisk check it against the
@@ -9,7 +10,7 @@
 // Licences (license.spdx_id of each GitHub repo, checked 2026-12-01): bazelbuild/bazel Apache-2.0,
 // bazelbuild/bazelisk Apache-2.0, google/go-containerregistry (crane) Apache-2.0.
 //
-// env: BUILDER (bazel | nix | bazel-nix), CONTEXT (directory with MODULE.bazel and .bazelversion),
+// env: BUILDER (bazel | nix | bazel-nix), TOOLS_MODE (crane-only: crane alone), CONTEXT (directory with MODULE.bazel and .bazelversion),
 //      BAZEL_CACHE_ROOT (directory for bazelisk downloads, the disk cache and the repository cache)
 // outputs: bazel-version, bazelisk-version, crane-version, bazel-cache-root
 import { createHash } from "node:crypto";
@@ -120,7 +121,10 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
     core.setOutput("crane-version", CRANE.version);
     const rows = [`| crane | \`${cv.stdout.trim()}\` (linux-${arch}) | sha256 \`${CRANE.sha256[arch].slice(0, 12)}…\` pinned |`];
 
-    if (process.env.BUILDER === "bazel") {
+    // TOOLS_MODE=crane-only: the trusted push jobs of nix / bazel-nix (DESIGN-bazel-build-coverage.md §5.3) — no Bazel,
+    // and no checkout of the repo to read a .bazelversion from.
+    const craneOnly = process.env.TOOLS_MODE === "crane-only";
+    if (!craneOnly && (process.env.BUILDER === "bazel" || process.env.BUILDER === "bazel-nix")) {
       // bazelisk, installed as both `bazelisk` and `bazel`
       const bz = await fetchPinned(BAZELISK.url(arch), BAZELISK.sha256[arch]);
       for (const n of ["bazelisk", "bazel"]) {

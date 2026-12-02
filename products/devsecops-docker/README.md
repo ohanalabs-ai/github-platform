@@ -321,6 +321,16 @@ and the `/nix/store` cached by `nix-community/cache-nix-action` (GitHub Actions 
 event's build job pushes each archive by digest and writes the OCI index with `crane index append`; tags, outputs and
 attestations are the same as for Bazel. Example: the `nix/` directory of planeodev/bazel-nix-go-service-example.
 
+**`builder: bazel-nix`**: Bazel with Nix toolchains (tweag/rules_nixpkgs). `context` is the Bazel module root that
+also holds the `flake.lock` rules_nixpkgs reads; `bazel-image-target` (default `//:image`) is ONE host-platform
+`oci_image` (its architecture a `select()` on `@platforms//cpu`). Nix toolchains build for the host only, so a
+`🧩 bazel-nix-image` matrix job builds it natively per platform (the `nix-runner-*` runners), with the pinned Nix
+installer + store cache of `builder: nix` and the pinned bazelisk/Bazel of `builder: bazel`, in the **untrusted tier**
+(`contents`/`packages: read`, no OIDC, a scrubbed Bazel environment, `bazel shutdown`). Each leg hands over its OCI
+layout and a `build-<arch>.json` claim; the event's build job re-checks the claim (digest = layout root, platform =
+config), pushes each image by digest and writes the index — the same `IMAGES` contract as nix. The Bazel cache is
+restored on every event and saved by branch pushes only. Example: `bazel-nix/` of planeodev/bazel-nix-go-service-example.
+
 ## Provenance note
 
 This is the same reusable workflow already used in production today (e.g. every PR to `vionix-proj/alohomora` produces a preview image, and merges to its default branch produce `:main`/`:main-<sha7>` tags, through this exact pipeline) — this README documents an existing, already-verified workflow under the `products/` convention; it does not change its behavior.

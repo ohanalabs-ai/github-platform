@@ -47,7 +47,9 @@ on:
         description: >-
           What builds the image: bazel | nix | bazel-nix. bazel: `bazel build` of bazel-image-target in one job
           (cross-compiled). nix: `nix build` of nix-image-attr, natively on one runner per platform (the nix-image
-          job), then one index. bazel-nix fails with an explicit error (a later phase of ohanalabs-ai/github-platform#82).
+          job), then one index. bazel-nix: `bazel build` of bazel-image-target with Nix toolchains (rules_nixpkgs),
+          natively on one runner per platform (the bazel-nix-image job: Nix toolchains build for the host only), then
+          one index (ohanalabs-ai/github-platform#82).
         required: false
         type: string
         default: bazel
@@ -55,14 +57,16 @@ on:
         description: >-
           Directory of the build, relative to the repository root: for bazel, the Bazel module root (the
           directory with MODULE.bazel, MODULE.bazel.lock and .bazelversion); for nix, the flake's directory (flake.nix
-          + flake.lock). E.g. `bazel` or `nix` in a repo that keeps one build per directory.
+          + flake.lock); for bazel-nix, the Bazel module root that also holds the flake.lock rules_nixpkgs reads. E.g.
+          `bazel`, `nix` or `bazel-nix` in a repo that keeps one build per directory.
         required: false
         type: string
         default: .
       bazel-image-target:
         description: >-
           The Bazel target that builds the image: an oci_image (one platform) or an oci_image_index (several),
-          from rules_oci. Its output (an OCI image layout) is what gets pushed.
+          from rules_oci. Its output (an OCI image layout) is what gets pushed. For bazel-nix: ONE host-platform
+          oci_image (architecture via select() on @platforms//cpu), built once per platform runner.
         required: false
         type: string
         default: //:image
@@ -75,12 +79,12 @@ on:
         type: string
         default: ".#image"
       nix-runner-amd64:
-        description: builder nix — the runner of the linux/amd64 build.
+        description: builder nix and bazel-nix — the runner of the linux/amd64 build.
         required: false
         type: string
         default: ubuntu-24.04
       nix-runner-arm64:
-        description: builder nix — the runner of the linux/arm64 build (native arm64, no emulation).
+        description: builder nix and bazel-nix — the runner of the linux/arm64 build (native arm64, no emulation).
         required: false
         type: string
         default: ubuntu-24.04-arm
@@ -297,12 +301,120 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # 🧩 builder: bazel-nix — Bazel with Nix toolchains (rules_nixpkgs). Nix toolchains build for the HOST only, so one
+  # NATIVE leg per platform, as nix-image does. UNTRUSTED tier (DESIGN-bazel-build-coverage.md §6): it runs the repo's
+  # Bazel code with contents/packages read only and no OIDC; it hands over one OCI layout + build-<arch>.json claim per
+  # platform (the IMAGES contract, §5.1), which the event's build job re-checks (§5.3) and pushes by digest.
+  # Toolchains: Nix 2.36.0 (the nix-image installer and store cache) + bazelisk/Bazel and crane (tools.ts, pinned).
+  # Bazel cache: restored on every event, SAVED only by branch pushes (§9.2), keyed like builder bazel's.
+  bazel-nix-image:
+    name: 🧩 bazel-nix-image (${{ matrix.platform }})
+    if: >-
+      inputs.builder == 'bazel-nix' &&
+      !(github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged != true)
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ${{ inputs.nix-runner-amd64 }}
+          - platform: linux/arm64
+            arch: arm64
+            runner: ${{ inputs.nix-runner-arm64 }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.base.ref || '' }}
+          persist-credentials: false
+
+      - name: Load the oci helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .oci-platform
+          sparse-checkout: |
+            actions/oci
+          persist-credentials: false
+
+      - name: ❄️ install Nix 2.36.0 (pinned installer)
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.36.0/install
+          install_sha256: 8388dfd4d3c3a0c2dc79f764d453eafcc244255f47c93c1958f4775af22f0353
+          github_access_token: ${{ github.token }}
+
+      - name: 💾 Nix store cache (cache-nix-action → GitHub Actions cache)
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: oci-bazelnix-nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/flake.lock', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}
+          restore-prefixes-first-match: oci-bazelnix-nix-${{ runner.os }}-${{ runner.arch }}-
+          gc-max-store-size-linux: 3G
+
+      - name: 💾 Bazel cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/oci-bazel
+          key: oci-bazelnix-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-${{ github.sha }}
+          restore-keys: |
+            oci-bazelnix-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-
+            oci-bazelnix-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-
+
+      - name: 🔧 toolchain (bazelisk + Bazel + crane, pinned)
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUILDER: ${{ inputs.builder }}
+          CONTEXT: ${{ inputs.context }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/tools.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🧩 bazel-nix build (${{ matrix.platform }})
+        id: bazelnix
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PLATFORMS: ${{ env.PLATFORMS }}
+          CONTEXT: ${{ inputs.context }}
+          TARGET: ${{ inputs.bazel-image-target }}
+          BAZEL_ARGS: ${{ inputs.bazel-args }}
+          OUT_DIR: ${{ runner.temp }}/oci-bazelnix
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/bazelnix.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 💾 Bazel cache (save — branch pushes only)
+        if: github.event_name == 'push' && github.ref_type == 'branch' && steps.bazelnix.outputs.build == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/oci-bazel
+          key: oci-bazelnix-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-${{ github.sha }}
+
+      - name: ⬆️ upload the image layout + claim
+        if: steps.bazelnix.outputs.build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oci-bazelnix-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.image-name-suffix }}-${{ matrix.arch }}
+          path: ${{ steps.bazelnix.outputs.dir }}
+          retention-days: 1
+          if-no-files-found: error
+
   pr-build:
     name: 🏗️ pr-build
     timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
-    needs: nix-image
+    needs: [nix-image, bazel-nix-image]
     if: >-
       !cancelled() && (needs.nix-image.result == 'success' || needs.nix-image.result == 'skipped') &&
+      (needs.bazel-nix-image.result == 'success' || needs.bazel-nix-image.result == 'skipped') &&
       github.event_name == 'pull_request' && github.event.action != 'closed'
     runs-on: ${{ inputs.github-actions-runner }}
     outputs:
@@ -310,7 +422,10 @@ jobs:
       image_digest: ${{ steps.push.outputs.digest }}
       image_ref: ${{ steps.push.outputs.digest && format('{0}@{1}', steps.push.outputs.image-base, steps.push.outputs.digest) || '' }}
     steps:
-      - name: Checkout
+      # Only builder bazel builds in this job; nix and bazel-nix hand over images, so the repo is never checked out here
+      # (DESIGN-bazel-build-coverage.md §6: the trusted tier runs none of the repo's code).
+      - name: Checkout (builder bazel only)
+        if: inputs.builder == 'bazel'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
@@ -348,22 +463,23 @@ jobs:
             oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-
             oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-
 
-      - name: 🔧 toolchain (bazelisk + Bazel + crane, pinned)
+      - name: 🔧 toolchain (crane; + bazelisk/Bazel for builder bazel — pinned)
         id: tools
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           BUILDER: ${{ inputs.builder }}
+          TOOLS_MODE: ${{ inputs.builder != 'bazel' && 'crane-only' || '' }}
           CONTEXT: ${{ inputs.context }}
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/tools.ts`);
             await run({ core, exec, github, context });
 
-      - name: ⬇️ the nix image archives (builder nix)
-        if: inputs.builder == 'nix'
+      - name: ⬇️ the per-platform images (builder nix / bazel-nix)
+        if: inputs.builder != 'bazel'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: oci-nix-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.image-name-suffix }}-*
+          pattern: oci-${{ inputs.builder == 'nix' && 'nix' || 'bazelnix' }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.image-name-suffix }}-*
           path: ${{ runner.temp }}/oci-nix
           merge-multiple: true
 
@@ -376,7 +492,7 @@ jobs:
           TARGET: ${{ inputs.bazel-image-target }}
           PLATFORMS: ${{ env.PLATFORMS }}
           BAZEL_ARGS: ${{ inputs.bazel-args }}
-          NIX_IMAGES_DIR: ${{ runner.temp }}/oci-nix
+          IMAGES_DIR: ${{ runner.temp }}/oci-nix
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/build.ts`);
@@ -503,9 +619,10 @@ jobs:
   ref-build:
     name: 🧱 ref-build
     timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
-    needs: nix-image
+    needs: [nix-image, bazel-nix-image]
     if: >-
       !cancelled() && (needs.nix-image.result == 'success' || needs.nix-image.result == 'skipped') &&
+      (needs.bazel-nix-image.result == 'success' || needs.bazel-nix-image.result == 'skipped') &&
       ((github.event_name == 'push' && github.ref_type == 'branch') ||
       (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true) ||
       github.event_name == 'workflow_dispatch')
@@ -528,7 +645,8 @@ jobs:
       comment_enabled: ${{ steps.vars.outputs.comment_enabled }}
       image_suffix: ${{ steps.vars.outputs.image_suffix }}
     steps:
-      - name: Checkout effective branch
+      - name: Checkout effective branch (builder bazel only)
+        if: inputs.builder == 'bazel'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || github.ref_name }}
@@ -568,22 +686,23 @@ jobs:
             oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-
             oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-
 
-      - name: 🔧 toolchain (bazelisk + Bazel + crane, pinned)
+      - name: 🔧 toolchain (crane; + bazelisk/Bazel for builder bazel — pinned)
         id: tools
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           BUILDER: ${{ inputs.builder }}
+          TOOLS_MODE: ${{ inputs.builder != 'bazel' && 'crane-only' || '' }}
           CONTEXT: ${{ inputs.context }}
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/tools.ts`);
             await run({ core, exec, github, context });
 
-      - name: ⬇️ the nix image archives (builder nix)
-        if: inputs.builder == 'nix'
+      - name: ⬇️ the per-platform images (builder nix / bazel-nix)
+        if: inputs.builder != 'bazel'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: oci-nix-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.image-name-suffix }}-*
+          pattern: oci-${{ inputs.builder == 'nix' && 'nix' || 'bazelnix' }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.image-name-suffix }}-*
           path: ${{ runner.temp }}/oci-nix
           merge-multiple: true
 
@@ -596,7 +715,7 @@ jobs:
           TARGET: ${{ inputs.bazel-image-target }}
           PLATFORMS: ${{ env.PLATFORMS }}
           BAZEL_ARGS: ${{ inputs.bazel-args }}
-          NIX_IMAGES_DIR: ${{ runner.temp }}/oci-nix
+          IMAGES_DIR: ${{ runner.temp }}/oci-nix
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/build.ts`);
@@ -704,9 +823,10 @@ jobs:
   release-build:
     name: 🏷️ release
     timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
-    needs: nix-image
+    needs: [nix-image, bazel-nix-image]
     if: >-
       !cancelled() && (needs.nix-image.result == 'success' || needs.nix-image.result == 'skipped') &&
+      (needs.bazel-nix-image.result == 'success' || needs.bazel-nix-image.result == 'skipped') &&
       github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ${{ inputs.github-actions-runner }}
     outputs:
@@ -721,7 +841,8 @@ jobs:
       builder_id: ${{ steps.build_identity.outputs.builder-id }}
       report_title: SLSA verification (release build)
     steps:
-      - name: Checkout
+      - name: Checkout (builder bazel only)
+        if: inputs.builder == 'bazel'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
@@ -761,22 +882,23 @@ jobs:
             oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-
             oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-
 
-      - name: 🔧 toolchain (bazelisk + Bazel + crane, pinned)
+      - name: 🔧 toolchain (crane; + bazelisk/Bazel for builder bazel — pinned)
         id: tools
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           BUILDER: ${{ inputs.builder }}
+          TOOLS_MODE: ${{ inputs.builder != 'bazel' && 'crane-only' || '' }}
           CONTEXT: ${{ inputs.context }}
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/tools.ts`);
             await run({ core, exec, github, context });
 
-      - name: ⬇️ the nix image archives (builder nix)
-        if: inputs.builder == 'nix'
+      - name: ⬇️ the per-platform images (builder nix / bazel-nix)
+        if: inputs.builder != 'bazel'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: oci-nix-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.image-name-suffix }}-*
+          pattern: oci-${{ inputs.builder == 'nix' && 'nix' || 'bazelnix' }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.image-name-suffix }}-*
           path: ${{ runner.temp }}/oci-nix
           merge-multiple: true
 
@@ -789,7 +911,7 @@ jobs:
           TARGET: ${{ inputs.bazel-image-target }}
           PLATFORMS: ${{ env.PLATFORMS }}
           BAZEL_ARGS: ${{ inputs.bazel-args }}
-          NIX_IMAGES_DIR: ${{ runner.temp }}/oci-nix
+          IMAGES_DIR: ${{ runner.temp }}/oci-nix
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/build.ts`);

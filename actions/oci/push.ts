@@ -4,11 +4,12 @@
 // The registry password goes to `crane auth login --password-stdin`, never on argv; the login is written to
 // ~/.docker/config.json, which the attestation / SBOM steps after this one reuse.
 //
-// builder: nix (IMAGES set, from build.ts): each per-platform archive is pushed BY DIGEST (`crane push <tar>
+// builder: nix / bazel-nix (IMAGES set, from build.ts): each per-platform image — a Docker archive (nix) or a
+// one-image OCI layout (bazel-nix) — is pushed BY DIGEST (`crane push <tar | layout>
 // <repo>@<digest>`, the digest `crane digest --tarball` computed — no per-arch tag), the index is written to the
 // first tag with `crane index append` (OCI media types), and its digest is the image digest.
 //
-// env: LAYOUT, DIGEST (the layout's root digest) — or IMAGES (JSON [{archive, platform, digest}]) for nix;
+// env: LAYOUT, DIGEST (the layout's root digest) — or IMAGES (JSON [{archive | layout, platform, digest}]);
 //      TAGS (newline list of full refs, one repository), REGISTRY, REGISTRY_USER, REGISTRY_TOKEN
 // outputs: digest, image-base (the repository of the tags), subject (<image-base>@<digest>), tags
 import type { Ctx } from "./types.ts";
@@ -32,7 +33,7 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
   try {
     const layout = process.env.LAYOUT || "";
     let want = process.env.DIGEST || "";
-    const images = process.env.IMAGES ? (JSON.parse(process.env.IMAGES) as Array<{ archive: string; platform: string; digest: string }>) : [];
+    const images = process.env.IMAGES ? (JSON.parse(process.env.IMAGES) as Array<{ archive?: string; layout?: string; platform: string; digest: string }>) : [];
     const tags = (process.env.TAGS || "").split(/\r?\n/).map((t) => t.trim()).filter(Boolean);
     if (!tags.length || (!images.length && (!layout || !want))) throw new Error("TAGS and either LAYOUT + DIGEST or IMAGES are required");
     const repo = oneRepository(tags);
@@ -44,7 +45,7 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
     }
     if (images.length) {
       for (const i of images) {
-        await exec.exec("crane", ["push", i.archive, `${repo}@${i.digest}`]);
+        await exec.exec("crane", ["push", i.layout || i.archive || "", `${repo}@${i.digest}`]);
         const d = (await exec.getExecOutput("crane", ["digest", `${repo}@${i.digest}`], { silent: true })).stdout.trim();
         if (d !== i.digest) throw new Error(`${i.platform}: the registry reports ${d}, crane digest --tarball said ${i.digest}`);
         md.push(`- \`${i.platform}\` → \`${repo}@${i.digest}\``);
