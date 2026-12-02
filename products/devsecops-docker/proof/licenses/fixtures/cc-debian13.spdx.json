@@ -1,0 +1,598 @@
+{
+ "spdxVersion": "SPDX-2.3",
+ "dataLicense": "CC0-1.0",
+ "SPDXID": "SPDXRef-DOCUMENT",
+ "name": "gcr.io/distroless/cc-debian13",
+ "documentNamespace": "https://anchore.com/syft/image/gcr.io/distroless/cc-debian13-6e227da3-f00d-470e-bd54-e59c6fe82136",
+ "creationInfo": {
+  "licenseListVersion": "3.29",
+  "creators": [
+   "Organization: Anchore, Inc",
+   "Tool: syft-1.57.1"
+  ],
+  "created": "2026-12-02T13:33:33Z"
+ },
+ "comment": "TRIMMED fixture: syft 1.57.1 `-o spdx-json` of gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 (linux/amd64), with the 'files' and 'relationships' arrays removed; 'packages' verbatim.",
+ "packages": [
+  {
+   "name": "base-files",
+   "SPDXID": "SPDXRef-Package-deb-base-files-dc242a8ab65d1762",
+   "versionInfo": "13.8+deb13u8",
+   "supplier": "Person: Santiago Vila (sanvila@debian.org)",
+   "originator": "Person: Santiago Vila (sanvila@debian.org)",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "3a0ec8f2ba2b9a747e960e06a983dd8eb5823d9f"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/base-files, /usr/share/doc/base-files/copyright, /var/lib/dpkg/status.d/base-files.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "GPL-2.0-only AND GPL-2.0-or-later AND LicenseRef-verbatim",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:base-files:base-files:13.8\\+deb13u8:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:base-files:base_files:13.8\\+deb13u8:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:base_files:base-files:13.8\\+deb13u8:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:base_files:base_files:13.8\\+deb13u8:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:base:base-files:13.8\\+deb13u8:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:base:base_files:13.8\\+deb13u8:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/base-files@13.8%2Bdeb13u8?arch=amd64&distro=debian-13.8"
+    }
+   ]
+  },
+  {
+   "name": "ca-certificates",
+   "SPDXID": "SPDXRef-Package-deb-ca-certificates-64fd49a5d444c8ed",
+   "versionInfo": "20250419+deb13u1",
+   "supplier": "Person: Julien Cristau (jcristau@debian.org)",
+   "originator": "Person: Julien Cristau (jcristau@debian.org)",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "bf11552a73ec75b95fdb3374baa174637cc2293a"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/ca-certificates, /usr/share/doc/ca-certificates/copyright, /var/lib/dpkg/status.d/ca-certificates.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "GPL-2.0-only AND GPL-2.0-or-later AND MPL-2.0",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:ca-certificates:ca-certificates:20250419\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:ca-certificates:ca_certificates:20250419\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:ca_certificates:ca-certificates:20250419\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:ca_certificates:ca_certificates:20250419\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:ca:ca-certificates:20250419\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:ca:ca_certificates:20250419\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/ca-certificates@20250419%2Bdeb13u1?arch=all&distro=debian-13.8"
+    }
+   ]
+  },
+  {
+   "name": "gcc-14-base",
+   "SPDXID": "SPDXRef-Package-deb-gcc-14-base-7e17eca42542b0ea",
+   "versionInfo": "14.2.0-19",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "4fe1da0ea5a79fd6d37edf915df70f4bd1a2241b"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/gcc-14-base, /usr/share/doc/gcc-14-base/copyright, /var/lib/dpkg/status.d/gcc-14-base.md5sums",
+   "licenseConcluded": "LicenseRef-20390f8a6f3b1e4d7cb45dd8652dabb259bbef688cbad839bcdb0b9ba7252f79",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc-14-base:gcc-14-base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc-14-base:gcc_14_base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc_14_base:gcc-14-base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc_14_base:gcc_14_base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc-14:gcc-14-base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc-14:gcc_14_base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc_14:gcc-14-base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc_14:gcc_14_base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc:gcc-14-base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:gcc:gcc_14_base:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/gcc-14-base@14.2.0-19?arch=amd64&distro=debian-13.8&upstream=gcc-14"
+    }
+   ]
+  },
+  {
+   "name": "libc6",
+   "SPDXID": "SPDXRef-Package-deb-libc6-7f4aeb03847c6c73",
+   "versionInfo": "2.41-12+deb13u5",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "c5070c9c12a5458197105c86b5bf164902e69174"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/libc6, /usr/share/doc/libc6/copyright, /var/lib/dpkg/status.d/libc6.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "BSD-2-Clause AND LicenseRef-BSD-3-clause-Berkeley AND LicenseRef-BSD-3-clause-Carnegie AND LicenseRef-BSD-3-clause-Oracle AND LicenseRef-BSD-3-clause-WIDE AND LicenseRef-BSD-like-Spencer AND BSL-1.0 AND LicenseRef-CORE-MATH AND LicenseRef-Carnegie AND LicenseRef-DEC AND FSFAP AND GPL-2.0-only AND GPL-2.0-or-later AND LicenseRef-GPL-2--with-link-exception AND GPL-3.0-only AND GPL-3.0-or-later AND LicenseRef-IBM AND ISC AND LicenseRef-Inner-Net AND LGPL-2.0-only AND LGPL-2.0-or-later AND LGPL-2.1-only AND LGPL-2.1-or-later AND LicenseRef-LGPL-2.1--with-link-exception AND LGPL-3.0-only AND LGPL-3.0-or-later AND LicenseRef-MIT-like-Lord AND LicenseRef-PCRE AND SunPro AND Unicode-DFS-2016 AND LicenseRef-Univ-Coimbra AND LicenseRef-public-domain",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libc6:libc6:2.41-12\\+deb13u5:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/libc6@2.41-12%2Bdeb13u5?arch=amd64&distro=debian-13.8&upstream=glibc"
+    }
+   ]
+  },
+  {
+   "name": "libgcc-s1",
+   "SPDXID": "SPDXRef-Package-deb-libgcc-s1-aa49ac20455c7644",
+   "versionInfo": "14.2.0-19",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "1240bf001c9f308e24aa1a6d4406c3913609e63a"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/libgcc-s1, /usr/share/doc/gcc-14-base/copyright, /var/lib/dpkg/status.d/libgcc-s1.md5sums",
+   "licenseConcluded": "LicenseRef-20390f8a6f3b1e4d7cb45dd8652dabb259bbef688cbad839bcdb0b9ba7252f79",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libgcc-s1:libgcc-s1:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libgcc-s1:libgcc_s1:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libgcc_s1:libgcc-s1:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libgcc_s1:libgcc_s1:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libgcc:libgcc-s1:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libgcc:libgcc_s1:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/libgcc-s1@14.2.0-19?arch=amd64&distro=debian-13.8&upstream=gcc-14"
+    }
+   ]
+  },
+  {
+   "name": "libgomp1",
+   "SPDXID": "SPDXRef-Package-deb-libgomp1-fa06adc0996a76e7",
+   "versionInfo": "14.2.0-19",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "12a7b5b5e352337578392683bd39df9969bd636c"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/libgomp1, /var/lib/dpkg/status.d/libgomp1.md5sums, /usr/share/doc/gcc-14-base/copyright",
+   "licenseConcluded": "LicenseRef-20390f8a6f3b1e4d7cb45dd8652dabb259bbef688cbad839bcdb0b9ba7252f79",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libgomp1:libgomp1:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/libgomp1@14.2.0-19?arch=amd64&distro=debian-13.8&upstream=gcc-14"
+    }
+   ]
+  },
+  {
+   "name": "libssl3t64",
+   "SPDXID": "SPDXRef-Package-deb-libssl3t64-12c72b38d17e525e",
+   "versionInfo": "3.5.9-1~deb13u1",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "f3a593c662612185ac6ff7d3f93ce60809136fc0"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/libssl3t64, /usr/share/doc/libssl3t64/copyright, /var/lib/dpkg/status.d/libssl3t64.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "Apache-2.0 AND LicenseRef-Artistic AND GPL-1.0-only AND GPL-1.0-or-later",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libssl3t64:libssl3t64:3.5.9-1\\~deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8&upstream=openssl"
+    }
+   ]
+  },
+  {
+   "name": "libstdc++6",
+   "SPDXID": "SPDXRef-Package-deb-libstdc--6-82b808487e206a4b",
+   "versionInfo": "14.2.0-19",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "872cc7d9f561fa39662bfce118bc05cb681a61ac"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/libstdc++6, /var/lib/dpkg/status.d/libstdc++6.md5sums, /usr/share/doc/gcc-14-base/copyright",
+   "licenseConcluded": "LicenseRef-20390f8a6f3b1e4d7cb45dd8652dabb259bbef688cbad839bcdb0b9ba7252f79",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libstdc\\+\\+6:libstdc\\+\\+6:14.2.0-19:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/libstdc%2B%2B6@14.2.0-19?arch=amd64&distro=debian-13.8&upstream=gcc-14"
+    }
+   ]
+  },
+  {
+   "name": "libzstd1",
+   "SPDXID": "SPDXRef-Package-deb-libzstd1-21b4a84c26c8a9e3",
+   "versionInfo": "1.5.7+dfsg-1+deb13u1",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "415353b6cd13c7c1dd8e61e0cec9ea00beacc2f7"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/libzstd1, /usr/share/doc/libzstd1/copyright, /var/lib/dpkg/status.d/libzstd1.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "BSD-3-Clause AND LicenseRef-Expat AND GPL-2.0-only AND Zlib",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:libzstd1:libzstd1:1.5.7\\+dfsg-1\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/libzstd1@1.5.7%2Bdfsg-1%2Bdeb13u1?arch=amd64&distro=debian-13.8&upstream=libzstd"
+    }
+   ]
+  },
+  {
+   "name": "media-types",
+   "SPDXID": "SPDXRef-Package-deb-media-types-3c9375f7f83b0d94",
+   "versionInfo": "13.0.0",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "464f56227c4f22d91548d6b04f694b873977107e"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/media-types, /usr/share/doc/media-types/copyright, /var/lib/dpkg/status.d/media-types.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "LicenseRef-ad-hoc",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:media-types:media-types:13.0.0:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:media-types:media_types:13.0.0:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:media_types:media-types:13.0.0:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:media_types:media_types:13.0.0:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:media:media-types:13.0.0:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:media:media_types:13.0.0:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/media-types@13.0.0?arch=all&distro=debian-13.8"
+    }
+   ]
+  },
+  {
+   "name": "netbase",
+   "SPDXID": "SPDXRef-Package-deb-netbase-789361e68c8ad425",
+   "versionInfo": "6.5",
+   "supplier": "Person: Marco d'Itri (md@linux.it)",
+   "originator": "Person: Marco d'Itri (md@linux.it)",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "787a0eff088673579aa79ddb308d61d3592bcbac"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/netbase, /usr/share/doc/netbase/copyright, /var/lib/dpkg/status.d/netbase.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "GPL-2.0-only",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:netbase:netbase:6.5:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/netbase@6.5?arch=all&distro=debian-13.8"
+    }
+   ]
+  },
+  {
+   "name": "tzdata",
+   "SPDXID": "SPDXRef-Package-deb-tzdata-8d1348b35814706c",
+   "versionInfo": "2026f-0+deb13u1",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "a44865c076ef050c86cfac1d3a6ec95890fc1e36"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/tzdata, /usr/share/doc/tzdata/copyright, /var/lib/dpkg/status.d/tzdata.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "LicenseRef-public-domain",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:tzdata:tzdata:2026f-0\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/tzdata@2026f-0%2Bdeb13u1?arch=all&distro=debian-13.8"
+    }
+   ]
+  },
+  {
+   "name": "tzdata-legacy",
+   "SPDXID": "SPDXRef-Package-deb-tzdata-legacy-1be60cb6719574e2",
+   "versionInfo": "2026f-0+deb13u1",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "033603881ade773d0b31fd5a6fd6a4f5276291f3"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/tzdata-legacy, /usr/share/doc/tzdata-legacy/copyright, /var/lib/dpkg/status.d/tzdata-legacy.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "LicenseRef-public-domain",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:tzdata-legacy:tzdata-legacy:2026f-0\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:tzdata-legacy:tzdata_legacy:2026f-0\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:tzdata_legacy:tzdata-legacy:2026f-0\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:tzdata_legacy:tzdata_legacy:2026f-0\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:tzdata:tzdata-legacy:2026f-0\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:tzdata:tzdata_legacy:2026f-0\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/tzdata-legacy@2026f-0%2Bdeb13u1?arch=all&distro=debian-13.8&upstream=tzdata"
+    }
+   ]
+  },
+  {
+   "name": "zlib1g",
+   "SPDXID": "SPDXRef-Package-deb-zlib1g-fa7431db162e612c",
+   "versionInfo": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+   "supplier": "Person: Mark Brown (broonie@debian.org)",
+   "originator": "Person: Mark Brown (broonie@debian.org)",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "987227b99d70ac7ec1263f573d497d64b3a27c6f"
+   },
+   "sourceInfo": "acquired package info from DPKG DB: /var/lib/dpkg/status.d/zlib1g, /usr/share/doc/zlib1g/copyright, /var/lib/dpkg/status.d/zlib1g.md5sums",
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "Zlib",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:zlib1g:zlib1g:1\\:1.3.dfsg\\+really1.3.1-1\\+deb13u1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/zlib1g@1%3A1.3.dfsg%2Breally1.3.1-1%2Bdeb13u1?arch=amd64&distro=debian-13.8&upstream=zlib"
+    }
+   ]
+  },
+  {
+   "name": "gcr.io/distroless/cc-debian13",
+   "SPDXID": "SPDXRef-DocumentRoot-Image-gcr.io-distroless-cc-debian13",
+   "versionInfo": "nonroot",
+   "supplier": "NOASSERTION",
+   "downloadLocation": "NOASSERTION",
+   "filesAnalyzed": true,
+   "packageVerificationCode": {
+    "packageVerificationCodeValue": "d660a8dc40aef052f274167bf57d311ad9eab261"
+   },
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "183a1ca2168a459d8579d0cbaa83b70e85a574616c44bee6f923f740f945756c"
+    }
+   ],
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:oci/gcr.io%2Fdistroless%2Fcc-debian13@sha256%3A183a1ca2168a459d8579d0cbaa83b70e85a574616c44bee6f923f740f945756c?arch=amd64&tag=nonroot"
+    }
+   ],
+   "primaryPackagePurpose": "CONTAINER"
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "synthetic-licence-cases",
+  "comment": "Hand-written cases for actions/licenses/check that no real base image contains. Each package's 'comment' says what the rule must decide.",
+  "packages": [
+    {"SPDXID": "SPDXRef-DocumentRoot-Image-x", "name": "x", "licenseDeclared": "NOASSERTION"},
+    {"SPDXID": "SPDXRef-Package-1", "name": "github.com/example/gplcode", "versionInfo": "v1.0.0", "licenseDeclared": "GPL-3.0-only", "comment": "GPL-3 Go module linked into a binary: fail (internal and shipped)", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:golang/github.com/example/gplcode@v1.0.0"}]},
+    {"SPDXID": "SPDXRef-Package-2", "name": "github.com/example/lgplcode", "versionInfo": "v1.0.0", "licenseDeclared": "LGPL-3.0-or-later", "comment": "LGPL-3 Go module, statically linked: report (internal), fail (shipped)", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:golang/github.com/example/lgplcode@v1.0.0"}]},
+    {"SPDXID": "SPDXRef-Package-3", "name": "liblgpl3", "versionInfo": "1.0-1", "licenseDeclared": "LGPL-3.0-only", "comment": "LGPL-3 shared library from a deb: pass (dynamic linking)", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:deb/debian/liblgpl3@1.0-1?arch=amd64"}]},
+    {"SPDXID": "SPDXRef-Package-4", "name": "agpl-thing", "versionInfo": "2.0.0", "licenseDeclared": "AGPL-3.0-or-later", "comment": "AGPL-3: fail (internal and shipped)", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:npm/agpl-thing@2.0.0"}]},
+    {"SPDXID": "SPDXRef-Package-5", "name": "libruntime-exc", "versionInfo": "1", "licenseDeclared": "GPL-3.0-or-later WITH GCC-exception-3.1", "comment": "GPL-3 with the GCC runtime exception, not on the allowlist: pass", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:deb/debian/libruntime-exc@1?arch=amd64"}]},
+    {"SPDXID": "SPDXRef-Package-6", "name": "bogus-pair", "versionInfo": "1", "licenseDeclared": "GPL-3.0-only WITH LLVM-exception", "comment": "LLVM-exception does not attach to GPL-3: fail", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:cargo/bogus-pair@1"}]},
+    {"SPDXID": "SPDXRef-Package-7", "name": "mystery", "versionInfo": "0.1.0", "licenseDeclared": "NOASSERTION", "comment": "no licence: reported, never fails (owner decision (b))", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:pypi/mystery@0.1.0"}]},
+    {"SPDXID": "SPDXRef-Package-8", "name": "libsleepy", "versionInfo": "5.3", "licenseDeclared": "Sleepycat", "comment": "Sleepycat, not allowlisted: report (internal), fail (shipped) (owner decision (c))", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:deb/debian/libsleepy@5.3?arch=amd64"}]},
+    {"SPDXID": "SPDXRef-Package-9", "name": "autoconf-generated", "versionInfo": "1", "licenseDeclared": "GPL-3.0-or-later WITH Autoconf-exception-3.0", "comment": "GPL-3 with the Autoconf exception: pass", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:deb/debian/autoconf-generated@1?arch=amd64"}]},
+    {"SPDXID": "SPDXRef-Package-10", "name": "mit-thing", "versionInfo": "1", "licenseDeclared": "MIT", "comment": "permissive: pass", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:npm/mit-thing@1"}]}
+  ]
+}

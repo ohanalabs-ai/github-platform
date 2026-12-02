@@ -1,0 +1,140 @@
+{
+  "about": "The reviewed allowlist of known base-image packages for actions/licenses/check (owner decision (a), 2026-12-02: \"yes good\"). An entry lets a package through although its SBOM licence terms contain GPL-3, AGPL-3 or Sleepycat: Syft reports a Debian package's licence as the UNION of every file in its copyright, so build scripts and tests put GPL-3 terms on libraries that ship under another licence. Each entry names the package (purl type + name, any version), the licence the shipped binary is under, the reason, and the base digests it was reviewed on (DESIGN \u00a710.12 base table). 'only': 'internal' restricts the entry to distribution: internal. Changes only by a reviewed PR.",
+  "reviewed": "2026-12-02",
+  "entries": [
+    {
+      "type": "deb",
+      "name": "libc6",
+      "binary_licence": "LGPL-2.1-or-later",
+      "reason": "glibc's shared libraries are LGPL-2.1+; the GPL-3 and LGPL-3 terms in Debian's copyright cover other parts of the source tree",
+      "bases": [
+        "cc",
+        "java21",
+        "nodejs24",
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libc-bin",
+      "binary_licence": "LGPL-2.1-or-later",
+      "reason": "glibc utilities (ldconfig and friends), same copyright as libc6",
+      "bases": [
+        "java21",
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libgcc-s1",
+      "binary_licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "reason": "GCC runtime library; the GCC Runtime Library Exception 3.1 exists so linking against it does not make the program GPL. Syft reports no licence id (gcc-14's copyright is not machine-readable)",
+      "bases": [
+        "cc",
+        "java21",
+        "nodejs24",
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libstdc++6",
+      "binary_licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "reason": "as libgcc-s1",
+      "bases": [
+        "cc",
+        "java21",
+        "nodejs24",
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libgomp1",
+      "binary_licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "reason": "as libgcc-s1",
+      "bases": [
+        "cc",
+        "nodejs24",
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "gcc-14-base",
+      "binary_licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "reason": "documentation-only package of the GCC runtime",
+      "bases": [
+        "cc",
+        "java21",
+        "nodejs24",
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libfreetype6",
+      "binary_licence": "FTL OR GPL-2.0-or-later",
+      "reason": "FreeType is dual-licensed FTL / GPL-2+; the GPL-3 term in Debian's copyright covers build files",
+      "bases": [
+        "java21"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "liblcms2-2",
+      "binary_licence": "MIT",
+      "reason": "Little CMS is MIT; the GPL terms in Debian's copyright cover build and test files",
+      "bases": [
+        "java21"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libuuid1",
+      "binary_licence": "BSD-3-Clause",
+      "reason": "util-linux's libuuid is BSD-3-Clause; the GPL-3 terms cover other util-linux programs",
+      "bases": [
+        "java21",
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libffi8",
+      "binary_licence": "MIT",
+      "reason": "libffi is MIT; the GPL-3+ term covers build files",
+      "bases": [
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "liblzma5",
+      "binary_licence": "0BSD",
+      "reason": "liblzma is 0BSD / public domain; the GPL-3 terms cover xz's scripts and build files",
+      "bases": [
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libnsl2",
+      "binary_licence": "LGPL-2.1-or-later",
+      "reason": "libnsl is LGPL-2.1+; the GPL-3 terms are autoconf build files",
+      "bases": [
+        "python3"
+      ]
+    },
+    {
+      "type": "deb",
+      "name": "libdb5.3t64",
+      "binary_licence": "Sleepycat",
+      "reason": "Berkeley DB 5.3: Sleepycat is strong copyleft on distribution. Owner decision (c): allowed in images that run on our servers, a red flag in images shipped to customers",
+      "only": "internal",
+      "bases": [
+        "python3"
+      ]
+    }
+  ]
+}

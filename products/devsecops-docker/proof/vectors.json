@@ -1,0 +1,1015 @@
+{
+  "about": "Golden vectors for the layer writer (actions/oci/layer.ts + elf.ts) and the config writer (actions/oci/config.ts) of DESIGN-bazel-build-coverage.md \u00a77 and \u00a75. THE VECTORS ARE THE CONTRACT: the TypeScript port must reproduce every synthetic tar_sha256, error_prefix, interp result and config blob_sha256 byte for byte (layer.test.ts / elf.test.ts / config.test.ts build the fixtures from this file). The recorded vectors are integration checks against real Bazel outputs: they run in the example repo's CI (DESIGN \u00a713 step 3). oci_layer.py and oci_config.py are the references and never run in CI.",
+  "generator": "synthetic + interp: `python3 -I oci_layer.py --write-vectors vectors.json`; config: `python3 -I oci_config.py --write-vectors vectors.json` (each replaces only its own section). recorded: the example repo's proofs (planeodev/bazel-nix-go-service-example feat/bazel-shapes-examples), recomputed with this commit's oci_layer.py: all 8 tar_sha256 unchanged.",
+  "python": "3.14.7 (tarfile PAX_FORMAT); the vectors, not the Python version, are the contract",
+  "args_format": "DEST=SRC[:MODE], paths relative to the fixture root",
+  "synthetic": [
+    {
+      "name": "file-explicit-mode",
+      "why": "one static binary at a fixed path with an explicit mode (Go, Rust, static C++)",
+      "fixture": [
+        {
+          "path": "bin-arm64",
+          "type": "file",
+          "content": "\u007fELF fake binary\n"
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin-arm64:0755"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "f0fb560d142d8e93cf06df7615c2868361a7af58035b13b06c7f11f19cb2a5e0",
+      "entries": [
+        "d 0755 0 usr",
+        "d 0755 0 usr/local",
+        "d 0755 0 usr/local/bin",
+        "f 0755 17 usr/local/bin/server"
+      ]
+    },
+    {
+      "name": "file-default-modes",
+      "why": "no MODE: 0644 for a non-executable file (a deploy jar), 0755 for an executable one",
+      "fixture": [
+        {
+          "path": "server_deploy.jar",
+          "type": "file",
+          "content": "PK fake jar\n"
+        },
+        {
+          "path": "tool",
+          "type": "file",
+          "content": "#!/bin/true\n",
+          "executable": true
+        }
+      ],
+      "args": [
+        "/app/server_deploy.jar=server_deploy.jar",
+        "/usr/local/bin/tool=tool"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "eeb91e933641dd19304a1c574021d7e8f7c9b3275a8992413ed6eaf95ed630ed",
+      "entries": [
+        "d 0755 0 app",
+        "f 0644 12 app/server_deploy.jar",
+        "d 0755 0 usr",
+        "d 0755 0 usr/local",
+        "d 0755 0 usr/local/bin",
+        "f 0755 12 usr/local/bin/tool"
+      ]
+    },
+    {
+      "name": "tree-relative-symlink-kept",
+      "why": "rules_python venv: _main/venv/bin/python3 -> ../../../interp/bin/python3 stays inside the tree, so it stays a link",
+      "fixture": [
+        {
+          "path": "r/interp/bin/python3",
+          "type": "file",
+          "content": "fake interpreter\n",
+          "executable": true
+        },
+        {
+          "path": "r/_main/venv/bin/python3",
+          "type": "symlink",
+          "target": "../../../interp/bin/python3"
+        },
+        {
+          "path": "r/_main/app.py",
+          "type": "file",
+          "content": "print('ok')\n"
+        }
+      ],
+      "args": [
+        "/app/server.runfiles=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "7f3d73c34405ae97ce72b79f4c7fd10339567993d38c53403da3659fa4de2de1",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/server.runfiles",
+        "d 0755 0 app/server.runfiles/_main",
+        "f 0644 12 app/server.runfiles/_main/app.py",
+        "d 0755 0 app/server.runfiles/_main/venv",
+        "d 0755 0 app/server.runfiles/_main/venv/bin",
+        "l 0777 0 app/server.runfiles/_main/venv/bin/python3 -> ../../../interp/bin/python3",
+        "d 0755 0 app/server.runfiles/interp",
+        "d 0755 0 app/server.runfiles/interp/bin",
+        "f 0755 17 app/server.runfiles/interp/bin/python3"
+      ]
+    },
+    {
+      "name": "tree-absolute-symlink-dereferenced",
+      "why": "Bazel runfiles point at the execroot and the source tree with absolute links: copy the target's bytes",
+      "fixture": [
+        {
+          "path": "outside/server.py",
+          "type": "file",
+          "content": "print('from the source tree')\n"
+        },
+        {
+          "path": "r/_main/server.py",
+          "type": "symlink_abs",
+          "target": "outside/server.py"
+        }
+      ],
+      "args": [
+        "/app/server.runfiles=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "f15ce0df6c8df9f6ff4a0e751becee9a4616ec8a580b5760436acdb9e230f3f2",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/server.runfiles",
+        "d 0755 0 app/server.runfiles/_main",
+        "f 0644 30 app/server.runfiles/_main/server.py"
+      ]
+    },
+    {
+      "name": "tree-relative-symlink-escaping-dereferenced",
+      "why": "a relative link that leaves the tree cannot be kept (its target is not in the layer): dereference it",
+      "fixture": [
+        {
+          "path": "outside.txt",
+          "type": "file",
+          "content": "outside\n"
+        },
+        {
+          "path": "r/data/link.txt",
+          "type": "symlink",
+          "target": "../../outside.txt"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "5094928f22f1aae6c6d684eb68b7ce60aa8e28e1235cf17c627da73b6688e72c",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/r",
+        "d 0755 0 app/r/data",
+        "f 0644 8 app/r/data/link.txt"
+      ]
+    },
+    {
+      "name": "long-path-pax-header",
+      "why": "names over 100 bytes (real runfiles paths are) need a pax 'x' header before the entry",
+      "fixture": [
+        {
+          "path": "r/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/lib/libpython3.13.so",
+          "type": "file",
+          "content": "fake so\n"
+        }
+      ],
+      "args": [
+        "/app/server.runfiles=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "5f9fe7cea25cb0f5ecda01d0ad486f0c1b994ed19ea53e6a3c2540dea06113e2",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/server.runfiles",
+        "d 0755 0 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu",
+        "d 0755 0 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu",
+        "d 0755 0 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/lib",
+        "f 0644 8 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/lib/libpython3.13.so"
+      ]
+    },
+    {
+      "name": "mode-normalised-from-any-x-bit",
+      "why": "the mode is normalised, never copied: 0o710 (group-exec only) becomes 0755, 0o600 becomes 0644",
+      "fixture": [
+        {
+          "path": "r/a.sh",
+          "type": "file",
+          "content": "#!/bin/true\n",
+          "mode": "0710"
+        },
+        {
+          "path": "r/b.txt",
+          "type": "file",
+          "content": "b\n",
+          "mode": "0600"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "e0cb824b7968968d1f9da755bc56907715ada0eab24a8aab0019cfd161cffb3c",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/r",
+        "f 0755 12 app/r/a.sh",
+        "f 0644 2 app/r/b.txt"
+      ]
+    },
+    {
+      "name": "runfiles-manifest-skipped",
+      "why": "<name>.runfiles/MANIFEST maps runfiles to absolute output-base paths: skipped so the digest is machine-independent",
+      "fixture": [
+        {
+          "path": "server.runfiles/MANIFEST",
+          "type": "file",
+          "content": "_main/app.py /home/runner/.cache/bazel/x/app.py\n"
+        },
+        {
+          "path": "server.runfiles/_repo_mapping",
+          "type": "file",
+          "content": ",_main,_main\n"
+        },
+        {
+          "path": "server.runfiles/_main/app.py",
+          "type": "file",
+          "content": "print('ok')\n"
+        },
+        {
+          "path": "server.runfiles/_main/MANIFEST",
+          "type": "file",
+          "content": "a nested MANIFEST is ordinary data\n"
+        }
+      ],
+      "args": [
+        "/app/server.runfiles=server.runfiles"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "d7e60b68e5bcf697d6a2cedc93519a4b1502ff32cd9ffa6cc5e9d2ca188d65a1",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/server.runfiles",
+        "d 0755 0 app/server.runfiles/_main",
+        "f 0644 35 app/server.runfiles/_main/MANIFEST",
+        "f 0644 12 app/server.runfiles/_main/app.py",
+        "f 0644 13 app/server.runfiles/_repo_mapping"
+      ]
+    },
+    {
+      "name": "platform-elf-matches",
+      "why": "--platform=linux/arm64 accepts an aarch64 ELF (e_machine 183); non-ELF files are not checked",
+      "platform": "linux/arm64",
+      "fixture": [
+        {
+          "path": "bin",
+          "type": "file",
+          "content_hex": "7f454c460201010000000000000000000200b70001000000",
+          "executable": true
+        },
+        {
+          "path": "README",
+          "type": "file",
+          "content": "not a binary\n"
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin:0755",
+        "/usr/share/doc/README=README"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "9887d0c5540df001fb1b7f10d6bfc5d4e3e68203f0ade04225fa2c0b3ae89c05",
+      "entries": [
+        "d 0755 0 usr",
+        "d 0755 0 usr/local",
+        "d 0755 0 usr/local/bin",
+        "f 0755 24 usr/local/bin/server",
+        "d 0755 0 usr/share",
+        "d 0755 0 usr/share/doc",
+        "f 0644 13 usr/share/doc/README"
+      ]
+    },
+    {
+      "name": "error-platform-elf-wrong-arch",
+      "why": "the amd64 layer must not pack the arm64 binary that the last --platforms build left at the shared output path",
+      "platform": "linux/amd64",
+      "fixture": [
+        {
+          "path": "bin",
+          "type": "file",
+          "content_hex": "7f454c460201010000000000000000000200b70001000000",
+          "executable": true
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin:0755"
+      ],
+      "expect_error": "wrong architecture",
+      "error_prefix": "wrong architecture"
+    },
+    {
+      "name": "error-platform-macho",
+      "why": "a host (macOS) binary in a Linux layer: a toolchain leak",
+      "platform": "linux/arm64",
+      "fixture": [
+        {
+          "path": "bin",
+          "type": "file",
+          "content_hex": "cffaedfe0c000001",
+          "executable": true
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin:0755"
+      ],
+      "expect_error": "wrong architecture",
+      "error_prefix": "wrong architecture"
+    },
+    {
+      "name": "error-dangling-symlink",
+      "why": "a link to nothing is an error, never an empty or missing entry",
+      "fixture": [
+        {
+          "path": "r/gone",
+          "type": "symlink",
+          "target": "../nowhere"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "expect_error": "dangling symlink",
+      "error_prefix": "dangling symlink"
+    },
+    {
+      "name": "error-duplicate-entry",
+      "why": "two specs writing the same path is an error, never a silent override",
+      "fixture": [
+        {
+          "path": "a",
+          "type": "file",
+          "content": "a\n"
+        },
+        {
+          "path": "b",
+          "type": "file",
+          "content": "b\n"
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=a",
+        "/usr/local/bin/server=b"
+      ],
+      "expect_error": "two specs produce the same entry",
+      "error_prefix": "two specs produce the same entry"
+    },
+    {
+      "name": "error-symlink-cycle",
+      "why": "a directory that is its own ancestor (r/d/loop -> r/d) is a cycle: an error",
+      "fixture": [
+        {
+          "path": "r/d/file",
+          "type": "file",
+          "content": "x\n"
+        },
+        {
+          "path": "r/d/loop",
+          "type": "symlink_abs",
+          "target": "r/d"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "expect_error": "symlink cycle",
+      "error_prefix": "symlink cycle"
+    },
+    {
+      "name": "error-special-file",
+      "why": "a fifo, socket or device in an output tree is an error",
+      "fixture": [
+        {
+          "path": "r/pipe",
+          "type": "fifo"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "expect_error": "special file",
+      "error_prefix": "special file (not a regular file, directory or symlink)"
+    },
+    {
+      "name": "tree-diamond-dag-copied-twice",
+      "why": "two links to one directory (a pnpm-style node_modules DAG) are not a cycle: the directory is copied at both paths",
+      "fixture": [
+        {
+          "path": "store/pkg/index.js",
+          "type": "file",
+          "content": "module.exports = 1\n"
+        },
+        {
+          "path": "r/a/pkg",
+          "type": "symlink_abs",
+          "target": "store/pkg"
+        },
+        {
+          "path": "r/b/pkg",
+          "type": "symlink_abs",
+          "target": "store/pkg"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "a21e593a2661ed379adfb31ca2fd807c01d8800bc72846c709fa97d73af4d913",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/r",
+        "d 0755 0 app/r/a",
+        "d 0755 0 app/r/a/pkg",
+        "f 0644 19 app/r/a/pkg/index.js",
+        "d 0755 0 app/r/b",
+        "d 0755 0 app/r/b/pkg",
+        "f 0644 19 app/r/b/pkg/index.js"
+      ]
+    },
+    {
+      "name": "sort-order-path-without-slash",
+      "why": "entries sort by path without the trailing '/', by code point: x, x.y, x/a ('.' 0x2E < '/' 0x2F)",
+      "fixture": [
+        {
+          "path": "r/x/a",
+          "type": "file",
+          "content": "a\n"
+        },
+        {
+          "path": "r/x.y",
+          "type": "file",
+          "content": "xy\n"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "b3aae073e24c7e1655671dc3767421a4e035cd6ce4137b44e397556831d2d24c",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/r",
+        "d 0755 0 app/r/x",
+        "f 0644 3 app/r/x.y",
+        "f 0644 2 app/r/x/a"
+      ]
+    },
+    {
+      "name": "dest-normalised",
+      "why": "DEST is normalised: '//' collapsed and a trailing '/' dropped",
+      "fixture": [
+        {
+          "path": "f",
+          "type": "file",
+          "content": "f\n"
+        }
+      ],
+      "args": [
+        "/usr//local/bin/tool/=f:0755"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "9cdd77c57818702c8c644f61d0eb4823b7a11fe0f19c7f86fc0d0a9b51a141f3",
+      "entries": [
+        "d 0755 0 usr",
+        "d 0755 0 usr/local",
+        "d 0755 0 usr/local/bin",
+        "f 0755 2 usr/local/bin/tool"
+      ]
+    },
+    {
+      "name": "error-dangling-in-tree-link",
+      "why": "a relative link inside the tree whose target does not exist is an error, not a kept 0777 link",
+      "fixture": [
+        {
+          "path": "r/gone",
+          "type": "symlink",
+          "target": "nowhere"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "expect_error": "dangling symlink",
+      "error_prefix": "dangling symlink"
+    },
+    {
+      "name": "error-file-then-directory",
+      "why": "a file at /a and an entry under /a/ cannot both exist: an error in either order",
+      "fixture": [
+        {
+          "path": "f1",
+          "type": "file",
+          "content": "1\n"
+        },
+        {
+          "path": "f2",
+          "type": "file",
+          "content": "2\n"
+        }
+      ],
+      "args": [
+        "/a=f1",
+        "/a/b=f2"
+      ],
+      "expect_error": "a file and a directory share a path",
+      "error_prefix": "a file and a directory share a path"
+    },
+    {
+      "name": "error-directory-then-file",
+      "why": "the reverse order of error-file-then-directory",
+      "fixture": [
+        {
+          "path": "f1",
+          "type": "file",
+          "content": "1\n"
+        },
+        {
+          "path": "f2",
+          "type": "file",
+          "content": "2\n"
+        }
+      ],
+      "args": [
+        "/a/b=f2",
+        "/a=f1"
+      ],
+      "expect_error": "a file and a directory share a path",
+      "error_prefix": "a file and a directory share a path"
+    },
+    {
+      "name": "error-dest-dotdot",
+      "why": "a '..' segment in DEST is refused",
+      "fixture": [
+        {
+          "path": "f",
+          "type": "file",
+          "content": "f\n"
+        }
+      ],
+      "args": [
+        "/app/../etc/passwd=f"
+      ],
+      "expect_error": "malformed spec",
+      "error_prefix": "malformed spec ('..' in DEST)"
+    },
+    {
+      "name": "error-mode-on-directory",
+      "why": ":MODE applies to one file; on a directory it is an error, not silently ignored",
+      "fixture": [
+        {
+          "path": "r/f",
+          "type": "file",
+          "content": "f\n"
+        }
+      ],
+      "args": [
+        "/app/r=r:0755"
+      ],
+      "expect_error": ":MODE applies to a file",
+      "error_prefix": ""
+    },
+    {
+      "name": "error-platform-elf32",
+      "why": "a 32-bit ELF (EI_CLASS 1) is refused even with e_machine 62/183 (x32, ilp32)",
+      "platform": "linux/amd64",
+      "fixture": [
+        {
+          "path": "bin",
+          "type": "file",
+          "content_hex": "7f454c4601010100000000000000000002003e0001000000",
+          "executable": true
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin:0755"
+      ],
+      "expect_error": "wrong architecture",
+      "error_prefix": "wrong architecture"
+    },
+    {
+      "name": "error-platform-macho-fat",
+      "why": "a fat (universal) Mach-O, 0xcafebabe with 2 architectures, is a host binary",
+      "platform": "linux/arm64",
+      "fixture": [
+        {
+          "path": "bin",
+          "type": "file",
+          "content_hex": "cafebabe00000002",
+          "executable": true
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin:0755"
+      ],
+      "expect_error": "wrong architecture",
+      "error_prefix": "wrong architecture"
+    },
+    {
+      "name": "java-class-file-is-not-macho",
+      "why": "0xcafebabe followed by a class-file version (major 65) is a Java class, not a Mach-O: accepted",
+      "platform": "linux/amd64",
+      "fixture": [
+        {
+          "path": "A.class",
+          "type": "file",
+          "content_hex": "cafebabe00000041"
+        }
+      ],
+      "args": [
+        "/app/A.class=A.class"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "632675ec7d1a39f05b607dd9baf366b02b90de49b89000352b733d638523daae",
+      "entries": [
+        "d 0755 0 app",
+        "f 0644 8 app/A.class"
+      ]
+    }
+  ],
+  "recorded": [
+    {
+      "name": "go-binary-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-go-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_go 0.65.0, Go 1.26.11)",
+      "args": [
+        "/usr/local/bin/server=bin-amd64:0755"
+      ],
+      "inputs": [
+        {
+          "src": "bin-amd64",
+          "sha256": "b400d45d52f3b6ba0eb4f924188618de22dceb19e98126f6b31e1b0b256dc98a",
+          "size": 5779618
+        }
+      ],
+      "tar_sha256": "1a52c1e45b3d46e6ed27e96fec7bbf10ef6e14839a021a4c56b1a8f04bd4a09a",
+      "platform": "linux/amd64"
+    },
+    {
+      "name": "go-binary-arm64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-go-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_arm64",
+      "args": [
+        "/usr/local/bin/server=bin-arm64:0755"
+      ],
+      "inputs": [
+        {
+          "src": "bin-arm64",
+          "sha256": "ba396c7136e01869ac0c8698a13cc559ab29065b2e69f726772e03548d0a7310",
+          "size": 5374114
+        }
+      ],
+      "tar_sha256": "b32ea6d39e59eb887d99d9dd7cc127069c17432787a9247fd5e6c7fb99728ad0",
+      "platform": "linux/arm64"
+    },
+    {
+      "name": "java-deploy-jar",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-java-binary-only",
+      "bazel": "bazel build //:server_deploy.jar (Bazel 9.3.3, rules_java 9.9.0, remotejdk_21)",
+      "args": [
+        "/app/server_deploy.jar=server_deploy.jar:0644"
+      ],
+      "inputs": [
+        {
+          "src": "server_deploy.jar",
+          "sha256": "6fc93da35c45aca6e64671a0a744cc71acdce2379734380dcdc7f9f56725dea4",
+          "size": 2289
+        }
+      ],
+      "tar_sha256": "474883725c912718e402bb5b0d3028ae35775f105cd193558b5343c5b6806254"
+    },
+    {
+      "name": "workspace-legacy-go-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-workspace-legacy",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 7.7.3, WORKSPACE, rules_go 0.65.0)",
+      "args": [
+        "/usr/local/bin/server=bin-amd64:0755"
+      ],
+      "inputs": [
+        {
+          "src": "bin-amd64",
+          "sha256": "ad7fb2f062a49fcd3565ded5d8bd8ac000e709afc6d5d6e698a0c9421310d7d1",
+          "size": 5779618
+        }
+      ],
+      "tar_sha256": "f40ba44ca70329b4eac880b56e31c8efa4d35ae08dc7b4e1e0716722a6fa2f6f",
+      "platform": "linux/amd64"
+    },
+    {
+      "name": "py-runfiles-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-py-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_python 2.5.2, hermetic CPython 3.13)",
+      "args": [
+        "/app/server=<exe>:0755",
+        "/app/server.runfiles=<exe>.runfiles"
+      ],
+      "inputs": [
+        {
+          "src": "<exe>",
+          "sha256": "0f451f1fd9903bdd8882b55ad84475387a74735aad6ba406331a798c85df6e87",
+          "size": 36602
+        },
+        {
+          "src": "<exe>.runfiles/",
+          "note": "runfiles tree: top-level MANIFEST (1669 lines, 1655 with absolute output-base paths) skipped; exactly 1 kept symlink (_main/_server.venv/bin/python3 -> ../../../rules_python++python+python_3_13_x86_64-unknown-linux-gnu/bin/python3). The same tar_sha256 came from a second checkout at another path with another output base; the rev. 1 writer, which packed MANIFEST, gave 79be33dd\u2026 and 4a763790\u2026 for the two checkouts."
+        }
+      ],
+      "tar_sha256": "3618dcd4b6646015249eee4d9d1e3841a61eeeafa8538f818fe0dfa204634628",
+      "platform": "linux/amd64"
+    },
+    {
+      "name": "cc-binary-arm64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-cc-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_arm64 (Bazel 9.3.3, rules_cc 0.2.29, hermetic_cc_toolchain 4.3.0)",
+      "args": [
+        "/usr/local/bin/server=<exe>:0755"
+      ],
+      "inputs": [
+        {
+          "src": "<exe>",
+          "sha256": "6997e70efa9ed702a7cad5319815f0ff07760288f3e88adaf0228060cd08083e",
+          "size": 243504
+        }
+      ],
+      "tar_sha256": "4084d185ea2d92d33f0e38fd91289900e6907df1f8eb939d782c552db808b36a",
+      "platform": "linux/arm64"
+    },
+    {
+      "name": "rust-binary-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-rust-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_rust 0.75.0, Rust 1.97.1, zig linker)",
+      "args": [
+        "/usr/local/bin/server=<exe>:0755"
+      ],
+      "inputs": [
+        {
+          "src": "<exe>",
+          "sha256": "99bc4cb777e2cc7db2f11f2cc0d78da2fe96b418185269619adb5bf73a22351f",
+          "size": 4567328
+        }
+      ],
+      "tar_sha256": "06eafc06ac3f9dcef5c5509fc582f5351de2a26fc2f0032d32deabeeeaab3c90",
+      "platform": "linux/amd64"
+    },
+    {
+      "name": "node-runfiles-arm64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-node-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_arm64 (Bazel 9.3.3, aspect_rules_js 3.6.1, Node.js 24.23.0, hermetic launcher)",
+      "args": [
+        "/app/server=<exe>:0755",
+        "/app/server.runfiles=<exe>.runfiles"
+      ],
+      "inputs": [
+        {
+          "src": "<exe>",
+          "sha256": "96b33b12dc71944c1ad336206108e320aba33da29fe3f86e8248172755181f6e",
+          "size": 18080,
+          "note": "the hermetic_launcher stub, a static ELF aarch64"
+        },
+        {
+          "src": "<exe>.runfiles/",
+          "note": "includes the Linux node binary; top-level MANIFEST skipped"
+        }
+      ],
+      "tar_sha256": "30906d94815e0cedff11937cff749ce2ce5057e2929cdfdd44a522d1e7a7d47c",
+      "platform": "linux/arm64"
+    }
+  ],
+  "interp": [
+    {
+      "name": "static-amd64",
+      "platform": "linux/amd64",
+      "machine": 62,
+      "interp": null,
+      "expect": "static",
+      "elf_hex": "7f454c4602010100000000000000000002003e000100000000000000000000004000000000000000000000000000000000000000400038000000000000000000"
+    },
+    {
+      "name": "glibc-amd64",
+      "platform": "linux/amd64",
+      "machine": 62,
+      "interp": "/lib64/ld-linux-x86-64.so.2",
+      "expect": "cc",
+      "elf_hex": "7f454c4602010100000000000000000002003e00010000000000000000000000400000000000000000000000000000000000000040003800010000000000000003000000000000007800000000000000000000000000000000000000000000001c00000000000000000000000000000000000000000000002f6c696236342f6c642d6c696e75782d7838362d36342e736f2e3200"
+    },
+    {
+      "name": "glibc-arm64",
+      "platform": "linux/arm64",
+      "machine": 183,
+      "interp": "/lib/ld-linux-aarch64.so.1",
+      "expect": "cc",
+      "elf_hex": "7f454c460201010000000000000000000200b700010000000000000000000000400000000000000000000000000000000000000040003800010000000000000003000000000000007800000000000000000000000000000000000000000000001b00000000000000000000000000000000000000000000002f6c69622f6c642d6c696e75782d616172636836342e736f2e3100"
+    },
+    {
+      "name": "error-arm64-interp-on-amd64",
+      "platform": "linux/amd64",
+      "machine": 62,
+      "interp": "/lib/ld-linux-aarch64.so.1",
+      "expect_error": "unsupported ELF interpreter",
+      "elf_hex": "7f454c4602010100000000000000000002003e00010000000000000000000000400000000000000000000000000000000000000040003800010000000000000003000000000000007800000000000000000000000000000000000000000000001b00000000000000000000000000000000000000000000002f6c69622f6c642d6c696e75782d616172636836342e736f2e3100"
+    },
+    {
+      "name": "error-musl",
+      "platform": "linux/amd64",
+      "machine": 62,
+      "interp": "/lib/ld-musl-x86_64.so.1",
+      "expect_error": "unsupported ELF interpreter",
+      "elf_hex": "7f454c4602010100000000000000000002003e00010000000000000000000000400000000000000000000000000000000000000040003800010000000000000003000000000000007800000000000000000000000000000000000000000000001900000000000000000000000000000000000000000000002f6c69622f6c642d6d75736c2d7838365f36342e736f2e3100"
+    },
+    {
+      "name": "error-wrong-machine",
+      "platform": "linux/arm64",
+      "machine": 62,
+      "interp": null,
+      "expect_error": "wrong architecture",
+      "elf_hex": "7f454c4602010100000000000000000002003e000100000000000000000000004000000000000000000000000000000000000000400038000000000000000000"
+    }
+  ],
+  "config": {
+    "about": "oci_config.py / actions/oci/config.ts: base config (static-debian13 nonroot amd64 @8ce6dd87, via crane config) + request \u2192 output config blob sha256 (compact JSON, input key order). Regenerate with `python3 -I oci_config.py --write-vectors vectors.json`.",
+    "base_ref": "gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 linux/amd64",
+    "base": {
+      "created": "1970-01-01T00:00:00Z",
+      "config": {
+        "Env": [
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+        ],
+        "User": "65532",
+        "WorkingDir": "/home/nonroot"
+      },
+      "history": [
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build @trixie//base-files/amd64:data_statusd"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build @trixie//netbase/amd64:data_statusd"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build @trixie//tzdata/amd64:data_statusd"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build @trixie//tzdata-legacy/amd64:data_statusd"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build @trixie//media-types/amd64:data_statusd"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build //common:rootfs"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build //common:passwd"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build //common:home"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build //common:group"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build //common:tmp"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build //static:nsswitch"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build //common:os_release_debian13"
+        },
+        {
+          "created": "1970-01-01T00:00:00Z",
+          "created_by": "bazel build //common:cacerts_debian13_amd64_tar"
+        }
+      ],
+      "rootfs": {
+        "type": "layers",
+        "diff_ids": [
+          "sha256:a840dc2895e4fad2818f1924cbc18b764eedb5ef8e014ac085b9f70532578c48",
+          "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
+          "sha256:b64fe4bb89ff075efc03878811052cbaf4f9dd891aed968e9ed6993fedf1f4a7",
+          "sha256:b5764396d8d3f88c6c91b8e97022f147ec721afcf85710d96775922e0df881af",
+          "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
+          "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
+          "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
+          "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
+          "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
+          "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
+          "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
+          "sha256:f0e42608573850bddc6e1dcabb8a6ea34676a336964b3dbf006a4451f448be9f",
+          "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396"
+        ]
+      },
+      "architecture": "amd64",
+      "os": "linux"
+    },
+    "cases": [
+      {
+        "name": "entrypoint-clears-cmd",
+        "want": {
+          "Entrypoint": [
+            "/usr/local/bin/server"
+          ],
+          "ExposedPorts": [
+            "8080/tcp"
+          ]
+        },
+        "config": {
+          "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+          ],
+          "User": "65532:65532",
+          "WorkingDir": "/home/nonroot",
+          "Entrypoint": [
+            "/usr/local/bin/server"
+          ],
+          "Cmd": null,
+          "ExposedPorts": {
+            "8080/tcp": {}
+          }
+        },
+        "blob_sha256": "1cb118c3c978bedcba1e91d366a9a9720e881cb0fe405aec17b0ea7ecc68b2e8"
+      },
+      {
+        "name": "java-cmd-keeps-entrypoint",
+        "want": {
+          "Cmd": [
+            "/app/server_deploy.jar"
+          ],
+          "ExposedPorts": [
+            "8080/tcp"
+          ]
+        },
+        "config": {
+          "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+          ],
+          "User": "65532:65532",
+          "WorkingDir": "/home/nonroot",
+          "Cmd": [
+            "/app/server_deploy.jar"
+          ],
+          "ExposedPorts": {
+            "8080/tcp": {}
+          }
+        },
+        "blob_sha256": "23bfd5debc113e7f1e54bf5c5cafe15148a76e9d1f2b83ef4f71f2738f62701a"
+      },
+      {
+        "name": "env-replace-and-append-workdir",
+        "want": {
+          "Entrypoint": [
+            "/app/server"
+          ],
+          "Env": [
+            "SSL_CERT_FILE=/etc/x.pem",
+            "BAZEL_BINDIR=."
+          ],
+          "WorkingDir": "/app/server.runfiles/_main"
+        },
+        "config": {
+          "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "SSL_CERT_FILE=/etc/x.pem",
+            "BAZEL_BINDIR=."
+          ],
+          "User": "65532:65532",
+          "WorkingDir": "/app/server.runfiles/_main",
+          "Entrypoint": [
+            "/app/server"
+          ],
+          "Cmd": null
+        },
+        "blob_sha256": "626b067f904840b8d393b69c965ed486644780c1cbe9ddea07c4b5c959b38795"
+      },
+      {
+        "name": "explicit-user",
+        "want": {
+          "Entrypoint": [
+            "/x"
+          ],
+          "User": "1000:1000"
+        },
+        "config": {
+          "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+          ],
+          "User": "1000:1000",
+          "WorkingDir": "/home/nonroot",
+          "Entrypoint": [
+            "/x"
+          ],
+          "Cmd": null
+        },
+        "blob_sha256": "dec614e0bbdf7a01ab3e24fa9235499307c40b790dd08e871fcfde8c4f2b697d"
+      }
+    ]
+  }
+}

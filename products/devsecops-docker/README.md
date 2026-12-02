@@ -260,6 +260,8 @@ every `ohanalabs-ai` / `planeodev` image carries verifiable provenance; deployer
 
 ## OCI images without a Dockerfile (`oci-build-cicd.yaml`)
 
+> **Design (proposed):** [`DESIGN-bazel-build-coverage.md`](DESIGN-bazel-build-coverage.md) covers how this workflow builds *any* Bazel repo: image rules, binaries only, a Dockerfile over Bazel output, and library repos. It also specifies the layer writer, whose golden vectors are in [`proof/`](proof/).
+
 [`oci-build-cicd.yaml`](../../.github/workflows/oci-build-cicd.yaml) is this pipeline for images a build system
 produces directly as an OCI image layout — Bazel ([rules_oci](https://github.com/bazel-contrib/rules_oci)) today;
 Nix and Bazel+Nix are the later phases of [#82](https://github.com/ohanalabs-ai/github-platform/issues/82).

@@ -1,0 +1,2225 @@
+{
+ "about": "Expected results of actions/licenses/check for every fixture x distribution, from license_check.py with allowlist.json. license.test.ts must reproduce result, counts and every package's verdict and reason.",
+ "cases": [
+  {
+   "fixture": "fixtures/cc-debian13.spdx.json",
+   "distribution": "internal",
+   "result": "pass",
+   "counts": {
+    "pass": 14,
+    "report": 0,
+    "fail": 0,
+    "packages": 14,
+    "allowlisted": 5,
+    "unknown": 0
+   },
+   "not_pass": [],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgomp1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libssl3t64",
+     "version": "3.5.9-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libzstd1",
+     "version": "1.5.7+dfsg-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/cc-debian13.spdx.json",
+   "distribution": "shipped",
+   "result": "pass",
+   "counts": {
+    "pass": 14,
+    "report": 0,
+    "fail": 0,
+    "packages": 14,
+    "allowlisted": 5,
+    "unknown": 0
+   },
+   "not_pass": [],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgomp1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libssl3t64",
+     "version": "3.5.9-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libzstd1",
+     "version": "1.5.7+dfsg-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/cc-debian13.syft.json",
+   "distribution": "internal",
+   "result": "pass",
+   "counts": {
+    "pass": 14,
+    "report": 0,
+    "fail": 0,
+    "packages": 14,
+    "allowlisted": 5,
+    "unknown": 0
+   },
+   "not_pass": [],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgomp1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libssl3t64",
+     "version": "3.5.9-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libzstd1",
+     "version": "1.5.7+dfsg-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/cc-debian13.syft.json",
+   "distribution": "shipped",
+   "result": "pass",
+   "counts": {
+    "pass": 14,
+    "report": 0,
+    "fail": 0,
+    "packages": 14,
+    "allowlisted": 5,
+    "unknown": 0
+   },
+   "not_pass": [],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgomp1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libssl3t64",
+     "version": "3.5.9-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libzstd1",
+     "version": "1.5.7+dfsg-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/java21-debian13.spdx.json",
+   "distribution": "internal",
+   "result": "pass",
+   "counts": {
+    "pass": 24,
+    "report": 2,
+    "fail": 0,
+    "packages": 26,
+    "allowlisted": 8,
+    "unknown": 2
+   },
+   "not_pass": [
+    {
+     "type": "deb",
+     "name": "libcrypt1",
+     "version": "1:4.4.38-1",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "maven",
+     "name": "jrt-fs",
+     "version": "21.0.13.1",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "fontconfig-config",
+     "version": "2.15.0-2.3",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "fonts-dejavu-core",
+     "version": "2.37-8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libbrotli1",
+     "version": "1.1.0-2+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libbz2-1.0",
+     "version": "1.0.8-6",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libc-bin",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libcrypt1",
+     "version": "1:4.4.38-1",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libexpat1",
+     "version": "2.9.0-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libfontconfig1",
+     "version": "2.15.0-2.3",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libfreetype6",
+     "version": "2.13.3+dfsg-1+deb13u2",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libjpeg62-turbo",
+     "version": "1:2.1.5-4",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "liblcms2-2",
+     "version": "2.16-2+deb13u2",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libpng16-16t64",
+     "version": "1.6.48-1+deb13u6",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libuuid1",
+     "version": "2.41.5-0+deb13u1",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "temurin-21-jre",
+     "version": "21.0.13.1.0+2-0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "maven",
+     "name": "jrt-fs",
+     "version": "21.0.13.1",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/java21-debian13.spdx.json",
+   "distribution": "shipped",
+   "result": "pass",
+   "counts": {
+    "pass": 24,
+    "report": 2,
+    "fail": 0,
+    "packages": 26,
+    "allowlisted": 8,
+    "unknown": 2
+   },
+   "not_pass": [
+    {
+     "type": "deb",
+     "name": "libcrypt1",
+     "version": "1:4.4.38-1",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "maven",
+     "name": "jrt-fs",
+     "version": "21.0.13.1",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "fontconfig-config",
+     "version": "2.15.0-2.3",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "fonts-dejavu-core",
+     "version": "2.37-8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libbrotli1",
+     "version": "1.1.0-2+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libbz2-1.0",
+     "version": "1.0.8-6",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libc-bin",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libcrypt1",
+     "version": "1:4.4.38-1",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libexpat1",
+     "version": "2.9.0-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libfontconfig1",
+     "version": "2.15.0-2.3",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libfreetype6",
+     "version": "2.13.3+dfsg-1+deb13u2",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libjpeg62-turbo",
+     "version": "1:2.1.5-4",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "liblcms2-2",
+     "version": "2.16-2+deb13u2",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libpng16-16t64",
+     "version": "1.6.48-1+deb13u6",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libuuid1",
+     "version": "2.41.5-0+deb13u1",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "temurin-21-jre",
+     "version": "21.0.13.1.0+2-0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "maven",
+     "name": "jrt-fs",
+     "version": "21.0.13.1",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/nodejs24-debian13.spdx.json",
+   "distribution": "internal",
+   "result": "pass",
+   "counts": {
+    "pass": 14,
+    "report": 1,
+    "fail": 0,
+    "packages": 15,
+    "allowlisted": 5,
+    "unknown": 1
+   },
+   "not_pass": [
+    {
+     "type": "generic",
+     "name": "node",
+     "version": "24.23.0",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgomp1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libssl3t64",
+     "version": "3.5.9-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libzstd1",
+     "version": "1.5.7+dfsg-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "generic",
+     "name": "node",
+     "version": "24.23.0",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/nodejs24-debian13.spdx.json",
+   "distribution": "shipped",
+   "result": "pass",
+   "counts": {
+    "pass": 14,
+    "report": 1,
+    "fail": 0,
+    "packages": 15,
+    "allowlisted": 5,
+    "unknown": 1
+   },
+   "not_pass": [
+    {
+     "type": "generic",
+     "name": "node",
+     "version": "24.23.0",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgomp1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libssl3t64",
+     "version": "3.5.9-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libzstd1",
+     "version": "1.5.7+dfsg-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "generic",
+     "name": "node",
+     "version": "24.23.0",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/python3-debian13.spdx.json",
+   "distribution": "internal",
+   "result": "fail",
+   "counts": {
+    "pass": 28,
+    "report": 9,
+    "fail": 1,
+    "packages": 38,
+    "allowlisted": 11,
+    "unknown": 9
+   },
+   "not_pass": [
+    {
+     "type": "deb",
+     "name": "libcrypt1",
+     "version": "1:4.4.38-1",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libgssapi-krb5-2",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libk5crypto3",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libkrb5-3",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libkrb5support0",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libpython3.13-minimal",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libpython3.13-stdlib",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libreadline8t64",
+     "version": "8.2-6",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "deb",
+     "name": "python3.13-minimal",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "python3.13-venv",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libbz2-1.0",
+     "version": "1.0.8-6",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libc-bin",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libcom-err2",
+     "version": "1.47.2-3+b12",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libcrypt1",
+     "version": "1:4.4.38-1",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libdb5.3t64",
+     "version": "5.3.28+dfsg2-9",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libexpat1",
+     "version": "2.9.0-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libffi8",
+     "version": "3.4.8-2",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgomp1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgssapi-krb5-2",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libk5crypto3",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libkeyutils1",
+     "version": "1.6.3-6",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libkrb5-3",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libkrb5support0",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "liblzma5",
+     "version": "5.8.1-1+deb13u2",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libncursesw6",
+     "version": "6.5+20250216-2",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libnsl2",
+     "version": "1.3.0-3+b3",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libpython3.13-minimal",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libpython3.13-stdlib",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libreadline8t64",
+     "version": "8.2-6",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "deb",
+     "name": "libsqlite3-0",
+     "version": "3.46.1-7+deb13u2",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libssl3t64",
+     "version": "3.5.9-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libtinfo6",
+     "version": "6.5+20250216-2",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libtirpc3t64",
+     "version": "1.3.6+ds-1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libuuid1",
+     "version": "2.41.5-0+deb13u1",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libzstd1",
+     "version": "1.5.7+dfsg-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "python3.13-minimal",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "python3.13-venv",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/python3-debian13.spdx.json",
+   "distribution": "shipped",
+   "result": "fail",
+   "counts": {
+    "pass": 27,
+    "report": 9,
+    "fail": 2,
+    "packages": 38,
+    "allowlisted": 10,
+    "unknown": 9
+   },
+   "not_pass": [
+    {
+     "type": "deb",
+     "name": "libcrypt1",
+     "version": "1:4.4.38-1",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libdb5.3t64",
+     "version": "5.3.28+dfsg2-9",
+     "verdict": "fail",
+     "reason": "allowlisted-internal-only"
+    },
+    {
+     "type": "deb",
+     "name": "libgssapi-krb5-2",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libk5crypto3",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libkrb5-3",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libkrb5support0",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libpython3.13-minimal",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libpython3.13-stdlib",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libreadline8t64",
+     "version": "8.2-6",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "deb",
+     "name": "python3.13-minimal",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "python3.13-venv",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "gcc-14-base",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libbz2-1.0",
+     "version": "1.0.8-6",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libc-bin",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libc6",
+     "version": "2.41-12+deb13u5",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libcom-err2",
+     "version": "1.47.2-3+b12",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libcrypt1",
+     "version": "1:4.4.38-1",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libdb5.3t64",
+     "version": "5.3.28+dfsg2-9",
+     "verdict": "fail",
+     "reason": "allowlisted-internal-only"
+    },
+    {
+     "type": "deb",
+     "name": "libexpat1",
+     "version": "2.9.0-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libffi8",
+     "version": "3.4.8-2",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgcc-s1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgomp1",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libgssapi-krb5-2",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libk5crypto3",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libkeyutils1",
+     "version": "1.6.3-6",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libkrb5-3",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libkrb5support0",
+     "version": "1.21.3-5+deb13u2",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "liblzma5",
+     "version": "5.8.1-1+deb13u2",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libncursesw6",
+     "version": "6.5+20250216-2",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libnsl2",
+     "version": "1.3.0-3+b3",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libpython3.13-minimal",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libpython3.13-stdlib",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "libreadline8t64",
+     "version": "8.2-6",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "deb",
+     "name": "libsqlite3-0",
+     "version": "3.46.1-7+deb13u2",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libssl3t64",
+     "version": "3.5.9-1~deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libstdc++6",
+     "version": "14.2.0-19",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libtinfo6",
+     "version": "6.5+20250216-2",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libtirpc3t64",
+     "version": "1.3.6+ds-1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libuuid1",
+     "version": "2.41.5-0+deb13u1",
+     "verdict": "pass",
+     "reason": "allowlisted"
+    },
+    {
+     "type": "deb",
+     "name": "libzstd1",
+     "version": "1.5.7+dfsg-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "python3.13-minimal",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "python3.13-venv",
+     "version": "3.13.5-2+deb13u5",
+     "verdict": "report",
+     "reason": "unknown"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "zlib1g",
+     "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/static-debian13.spdx.json",
+   "distribution": "internal",
+   "result": "pass",
+   "counts": {
+    "pass": 6,
+    "report": 0,
+    "fail": 0,
+    "packages": 6,
+    "allowlisted": 0,
+    "unknown": 0
+   },
+   "not_pass": [],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/static-debian13.spdx.json",
+   "distribution": "shipped",
+   "result": "pass",
+   "counts": {
+    "pass": 6,
+    "report": 0,
+    "fail": 0,
+    "packages": 6,
+    "allowlisted": 0,
+    "unknown": 0
+   },
+   "not_pass": [],
+   "packages": [
+    {
+     "type": "deb",
+     "name": "base-files",
+     "version": "13.8+deb13u8",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "ca-certificates",
+     "version": "20250419+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "media-types",
+     "version": "13.0.0",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "netbase",
+     "version": "6.5",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "tzdata-legacy",
+     "version": "2026f-0+deb13u1",
+     "verdict": "pass",
+     "reason": "ok"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/synthetic.spdx.json",
+   "distribution": "internal",
+   "result": "fail",
+   "counts": {
+    "pass": 5,
+    "report": 2,
+    "fail": 3,
+    "packages": 10,
+    "allowlisted": 0,
+    "unknown": 1
+   },
+   "not_pass": [
+    {
+     "type": "cargo",
+     "name": "bogus-pair",
+     "version": "1",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "golang",
+     "name": "github.com/example/gplcode",
+     "version": "v1.0.0",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "golang",
+     "name": "github.com/example/lgplcode",
+     "version": "v1.0.0",
+     "verdict": "report",
+     "reason": "lgpl3-static-internal"
+    },
+    {
+     "type": "npm",
+     "name": "agpl-thing",
+     "version": "2.0.0",
+     "verdict": "fail",
+     "reason": "agpl3"
+    },
+    {
+     "type": "pypi",
+     "name": "mystery",
+     "version": "0.1.0",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ],
+   "packages": [
+    {
+     "type": "cargo",
+     "name": "bogus-pair",
+     "version": "1",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "deb",
+     "name": "autoconf-generated",
+     "version": "1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "liblgpl3",
+     "version": "1.0-1",
+     "verdict": "pass",
+     "reason": "lgpl3-dynamic"
+    },
+    {
+     "type": "deb",
+     "name": "libruntime-exc",
+     "version": "1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libsleepy",
+     "version": "5.3",
+     "verdict": "pass",
+     "reason": "sleepycat-internal"
+    },
+    {
+     "type": "golang",
+     "name": "github.com/example/gplcode",
+     "version": "v1.0.0",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "golang",
+     "name": "github.com/example/lgplcode",
+     "version": "v1.0.0",
+     "verdict": "report",
+     "reason": "lgpl3-static-internal"
+    },
+    {
+     "type": "npm",
+     "name": "agpl-thing",
+     "version": "2.0.0",
+     "verdict": "fail",
+     "reason": "agpl3"
+    },
+    {
+     "type": "npm",
+     "name": "mit-thing",
+     "version": "1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "pypi",
+     "name": "mystery",
+     "version": "0.1.0",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ]
+  },
+  {
+   "fixture": "fixtures/synthetic.spdx.json",
+   "distribution": "shipped",
+   "result": "fail",
+   "counts": {
+    "pass": 4,
+    "report": 1,
+    "fail": 5,
+    "packages": 10,
+    "allowlisted": 0,
+    "unknown": 1
+   },
+   "not_pass": [
+    {
+     "type": "cargo",
+     "name": "bogus-pair",
+     "version": "1",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "deb",
+     "name": "libsleepy",
+     "version": "5.3",
+     "verdict": "fail",
+     "reason": "sleepycat-shipped"
+    },
+    {
+     "type": "golang",
+     "name": "github.com/example/gplcode",
+     "version": "v1.0.0",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "golang",
+     "name": "github.com/example/lgplcode",
+     "version": "v1.0.0",
+     "verdict": "fail",
+     "reason": "lgpl3-static-shipped"
+    },
+    {
+     "type": "npm",
+     "name": "agpl-thing",
+     "version": "2.0.0",
+     "verdict": "fail",
+     "reason": "agpl3"
+    },
+    {
+     "type": "pypi",
+     "name": "mystery",
+     "version": "0.1.0",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ],
+   "packages": [
+    {
+     "type": "cargo",
+     "name": "bogus-pair",
+     "version": "1",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "deb",
+     "name": "autoconf-generated",
+     "version": "1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "liblgpl3",
+     "version": "1.0-1",
+     "verdict": "pass",
+     "reason": "lgpl3-dynamic"
+    },
+    {
+     "type": "deb",
+     "name": "libruntime-exc",
+     "version": "1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "deb",
+     "name": "libsleepy",
+     "version": "5.3",
+     "verdict": "fail",
+     "reason": "sleepycat-shipped"
+    },
+    {
+     "type": "golang",
+     "name": "github.com/example/gplcode",
+     "version": "v1.0.0",
+     "verdict": "fail",
+     "reason": "gpl3"
+    },
+    {
+     "type": "golang",
+     "name": "github.com/example/lgplcode",
+     "version": "v1.0.0",
+     "verdict": "fail",
+     "reason": "lgpl3-static-shipped"
+    },
+    {
+     "type": "npm",
+     "name": "agpl-thing",
+     "version": "2.0.0",
+     "verdict": "fail",
+     "reason": "agpl3"
+    },
+    {
+     "type": "npm",
+     "name": "mit-thing",
+     "version": "1",
+     "verdict": "pass",
+     "reason": "ok"
+    },
+    {
+     "type": "pypi",
+     "name": "mystery",
+     "version": "0.1.0",
+     "verdict": "report",
+     "reason": "unknown"
+    }
+   ]
+  }
+ ]
+}
