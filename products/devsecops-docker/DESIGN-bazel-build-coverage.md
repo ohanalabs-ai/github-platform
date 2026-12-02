@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Proposed, rev. 3** (draft PR). The owner gave LGTM on rev. 1 (https://github.com/ohanalabs-ai/github-platform/pull/86#issuecomment-7340658150). The owner's decisions are in §17. Rev. 3 answers the round-2 egm-review (§18) and the owner's licence-check answers of 2026-12-02. `oci-build-cicd.yaml` and `actions/oci/` do not change in this PR. |
+| Status | **Proposed, rev. 3.1** (ready for review). The owner gave LGTM on rev. 1 (https://github.com/ohanalabs-ai/github-platform/pull/86#issuecomment-7340658150). The owner's decisions are in §17. Rev. 3 answers the round-2 egm-review (§18) and the owner's licence-check answers of 2026-12-02. `oci-build-cicd.yaml` and `actions/oci/` do not change in this PR. |
 | Issue | https://github.com/ohanalabs-ai/github-platform/issues/82 |
 | Builds on | https://github.com/ohanalabs-ai/github-platform/pull/83 (`builder: bazel`), https://github.com/ohanalabs-ai/github-platform/pull/84 (SBOM app-package gate, arm64/v8), https://github.com/ohanalabs-ai/github-platform/pull/85 (`builder: nix`, the `IMAGES` push-by-digest contract). All three are merged; main is at `bdaaa7b`. |
 | Proof | https://github.com/planeodev/bazel-nix-go-service-example/pull/5 (branch `feat/bazel-shapes-examples`) |
@@ -164,7 +164,7 @@ Changes for existing callers (§11):
 The push job re-checks everything that came from repo code before it uses it:
 - the `legs` JSON against its schema: target-label regex, suffix regex, uniqueness, the mode enum, and platforms ⊆ the `platforms` input;
 - `build.json`: every path relative, with no `..` and not absolute; every digest matching `^sha256:[0-9a-f]{64}$`; platforms unique and matching the leg's;
-- each archive: the `crane digest --tarball` result equals the claim; the config's `os`, `architecture` and `variant` equal the platform (PR 85's `archivePlatform()`); `config.User` is `65532:65532`; and **the archive's first layers' `diff_ids` equal the pinned base's for that platform** (§10.12), so the untrusted build cannot have swapped the base;
+- each archive: the `crane digest --tarball` result equals the claim; the config's `os`, `architecture` and `variant` equal the platform (PR 85's `archivePlatform()`); **in mode D only**, `config.User` is `65532:65532` and **the archive's first layers' `diff_ids` equal the pinned base's for that platform** (§10.12), so the untrusted build cannot have swapped the base. nix archives carry their own user and have no distroless base, so they get only the digest and platform checks, as PR 85's `nix.ts` does today;
 - a layout: its root digest and its platforms (`platformDiff`).
 
 The push job restores **no** build cache and installs **crane only** (a new `tools.ts` mode, `crane-only`).
@@ -371,16 +371,16 @@ It must match `^[a-z0-9]+([._-][a-z0-9]+)*$` and be unique, or `discover` fails.
 | `bazel-build` | untrusted | `needs.discover.outputs.count != '0'` and mode ≠ none | `discover` | contents, packages: read | matrix `leg: fromJSON(needs.discover.outputs.legs)`, `fail-fast: false` | artifact per leg |
 | `bazel-test` (mode F, and PRs with nothing found) | untrusted | mode == none | `discover` | contents: read, checks: write (junit-report) | — | — |
 | `nix-image` | untrusted | `builder == 'nix'` (unchanged) | — | contents: read | per platform | artifact |
-| `pr-build` | **trusted** | PR, not closed | `[discover, bazel-build, nix-image]` (`!cancelled()`, each success or skipped) | contents: read, packages: write, id-token: write, attestations: write, artifact-metadata: write, pull-requests: write | matrix `leg` from `needs.discover.outputs.legs` (nix: one fixed leg), `fail-fast: false` | `leg-<suffix>.json` artifact |
-| `ref-build` | **trusted** | push to a branch | same | contents: write, packages: write, id-token: write, attestations: write, artifact-metadata: write, pull-requests: write | same | same |
-| `release-build` | **trusted** | tag `v*` | same | same as `ref-build` | same | same, plus the Docker Hub mirror per leg |
+| `pr-build` | **trusted** | PR, not closed, and `needs.discover.outputs.count != '0' \|\| inputs.builder != 'bazel'` | `[discover, bazel-build, nix-image]` (`!cancelled()`, each success or skipped) | contents: read, packages: write, id-token: write, attestations: write, artifact-metadata: write, pull-requests: write | matrix `leg: ${{ fromJSON(inputs.builder == 'bazel' && needs.discover.outputs.legs || '[{"suffix":"","mode":"nix"}]') }}`. When `discover` is skipped (nix, bazel-nix), this is the fixed one-leg fallback. `fail-fast: false`. | `leg-<suffix>.json` artifact |
+| `ref-build` | **trusted** | push to a branch, and the same `count` guard | same | contents: write, packages: write, id-token: write, attestations: write, artifact-metadata: write, pull-requests: write | same | same |
+| `release-build` | **trusted** | tag `v*`, and the same `count` guard | same | same as `ref-build` | same | same, plus the Docker Hub mirror per leg |
 | `licenses` (§10.9) | trusted | PR, not closed | `[discover, pr-build]` | contents: read, packages: read, pull-requests: write | matrix `leg` | the PR check `🧾 licenses (<suffix>)` |
 | `images` | trusted | `always() && !cancelled()` | `[discover, pr-build, ref-build, release-build]` | contents: read, pull-requests: write | — | `images`, `count`, and the 8 scalars |
 | `slsa-report` | trusted | ref or release builds succeeded | `[images, ref-build, release-build]` | as today | — | — |
 | `github-release` | trusted | release succeeded and slsa passed | `[release-build, slsa-report, images]` | contents: write | — | — |
 | `pr-delete` | trusted | closed PR | — | packages: write | — | — |
 
-**A `needs.<job>` reference must name a direct dependency.** The rev. 2 example's `push` read `needs.discover` without needing it; here every reader lists `discover` in `needs`.
+**The `count` guard** keeps a matrix over `[]` (mode F, or nothing found on a PR) from failing the job: the trusted jobs are skipped, and `images` reports `count: 0`. **A `needs.<job>` reference must name a direct dependency.** The rev. 2 example's `push` read `needs.discover` without needing it; here every reader lists `discover` in `needs`.
 
 Event gating is unchanged from main: one chain, with the three event jobs as the trusted tier.
 
@@ -752,3 +752,4 @@ The round-1 report is `egm-review-github-platform-pr86-bazel-coverage.md`, answe
 | 1 | 2026-12-02 | Taxonomy, strategies, minimum config, six examples; the layer writer moved to `proof/` |
 | 2 | 2026-12-02 | Owner decisions 1-10 and B1-B4; round-1 review; cc, Rust and Node examples |
 | 3 | 2026-12-02 | Round-2 review and the owner's licence answers L-a..L-d. Split `push.ts` with a TS-built index; the full job graph and the 8 outputs; discovery as the default; the licence check as the shared PR-check action `actions/licenses/check`, with its allowlist, fixtures and expected results; the writer with EI_CLASS, PT_INTERP base family, the DAG walk and collisions; `oci_config.py` with config vectors; `bases.json`; README proofs on the CI path; a Linux-host build |
+| 3.1 | 2026-12-02 | The targeted check of rev. 3 (`pr86-rev3-targeted-check.md`, no Blockers): a `count != '0'` guard on the three trusted event jobs; a fixed one-leg `legs` fallback when `discover` is skipped for nix and bazel-nix; the §5.3 user and distroless-base checks scoped to mode D |
