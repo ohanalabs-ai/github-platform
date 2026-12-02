@@ -130,7 +130,7 @@ The platform builds and tests, and **produces no image**. "Success" means all of
 This is the ko and `crane append` model: https://github.com/ko-build/ko (Apache-2.0) and https://github.com/google/go-containerregistry (Apache-2.0, crane v0.22.1, already pinned in `actions/oci/tools.ts`). Per platform it does five things:
 1. `bazel build <target> --platforms=<p>`, using the cache and lock that already exist;
 2. `cquery --output=files`, then copies the result out (the output path is reused, §3 D);
-3. writes **one reproducible layer tar**: uid/gid 0, mtime 0, sorted entries, the runfiles symlink rule. In CI this is TypeScript on Node built-ins, about 80 lines of ustar/pax writer, and needs no npm. The local proof uses `tools/oci_layer.py` in the example repo.
+3. writes **one reproducible layer tar**: uid/gid 0, mtime 0, sorted entries, the runfiles symlink rule. In CI this is TypeScript on Node built-ins, about 80 lines of ustar/pax writer, and needs no npm. The contract it must meet is in §4.4.
 4. `crane append --platform <p> -b <base>@<digest> -f layer.tar`, then `crane mutate --entrypoint … --user 65532:65532`;
 5. pushes each per-platform image by digest (`crane append` pushes as it goes), then `crane index append -m <amd64@digest> -m <arm64@digest>` builds the index. The tag, verify and attest steps that already exist take over from the index digest. The only change to the existing contract is that mode D's `build` step outputs the digest of a pushed index, not an on-disk layout. `crane append -o` writes a docker tarball, not an OCI layout. Staging through a layout would need extra code for no gain.
 
@@ -177,6 +177,26 @@ Both strategies were run on the same repo (`bazel-go-binary-only/`, 2026-12-02),
 | Large runfiles (Python, Node) | One big layer: 258–281 MB for the Python example, mostly the unstripped hermetic interpreter | **Better.** `py_image_layer` and `js_image_layer` split the interpreter, the third-party deps and the app into separately cached layers. |
 
 **Recommendation:** use **(i) for every D kind**. Keep (ii) in reserve for one case, *Python and Node images whose layer size matters*. Even there, the right fix is for the repo to adopt `py_image_layer`/`js_image_layer` itself, which turns it into shape A. Vionix can recommend that in a PR (see the owner's "recommendations as PRs" rule) rather than have the platform inject it.
+
+### 4.4 The layer-writer contract: golden vectors, with Python as the reference
+
+The layer writer is the one new piece of logic in mode D, and it decides the image digest. It lives in the platform, never in a customer repo. Shape D's promise is that a repo with only a `*_binary` needs no packaging code.
+
+| File | Role |
+|---|---|
+| [`proof/oci_layer.py`](proof/oci_layer.py) | **The reference implementation and test-vector generator.** Python standard library only. **It never runs in CI**, so the policy that all Actions logic is TypeScript holds. The example repos' README proofs fetch it at a pinned commit and check its sha256, so they need no copy of their own. |
+| [`proof/vectors.json`](proof/vectors.json) | **The golden vectors.** Each is DEST=SRC[:MODE] arguments plus the inputs, mapped to the expected layer `tar_sha256`. There are two sections. *Synthetic* (6) are fixtures fully described in the file: explicit and default modes, a relative symlink inside the tree (kept), an absolute symlink (dereferenced), a relative symlink that escapes the tree (dereferenced), and a path over 100 bytes (pax header). *Recorded* (5) are the real Bazel outputs of the examples: Go amd64/arm64, the Java deploy jar, WORKSPACE Go, and the Python runfiles with 1833 entries and one kept link. These are identified by input sha256 and were re-checked with the moved file. |
+
+The contract for the TypeScript writer in `actions/oci/`, which is built after this design is approved:
+- `actions/oci/layer.test.ts` builds every synthetic fixture and must produce each `tar_sha256` **byte for byte**.
+- The recorded vectors are checked in a CI job of the example repo, where the Bazel outputs exist.
+- The byte format is the one the docstring of `oci_layer.py` specifies:
+  - ustar headers;
+  - a pax `x` header only when a name does not fit ustar;
+  - uid, gid and mtime all 0, with empty uname and gname;
+  - sorted entries and emitted parent directories;
+  - padding to 10240-byte records.
+- A deliberate format change means regenerating the vectors with `python3 -I proof/oci_layer.py --vectors` in a reviewed PR, which changes every image digest. It must never be a silent TypeScript edit.
 
 ## 5. The minimum configuration
 
@@ -234,7 +254,7 @@ Each step is one PR on `oci-build-cicd.yaml` and `actions/oci/`, with `lib.test.
 
 1. **Discovery and `packaging` (A only).** The `discover` step runs the root-image query, and the `bazel-image-target` default becomes "discover". It also makes `.bazelversion` required. Caller: `bazel/`, with zero inputs.
 2. **Matrix (A, many).** A `discover` job, then the existing jobs over `strategy.matrix`, with the suffix rule and `bazel-targets`. Caller: `bazel-multi-image/`.
-3. **Mode D (i), Go and Java first.** The TS layer writer, per-platform build and copy, crane append/mutate, and an index into a layout. Per-kind defaults: a table in `actions/oci/lib.ts`, with base digests pinned in one place and updated by the upstream-release-watch capability. Callers: `bazel-go-binary-only/` and `bazel-java-binary-only/`.
+3. **Mode D (i), Go and Java first.** The TS layer writer, which must pass `proof/vectors.json` (§4.4), per-platform build and copy, crane append/mutate, and an index into a layout. Per-kind defaults: a table in `actions/oci/lib.ts`, with base digests pinned in one place and updated by the upstream-release-watch capability. Callers: `bazel-go-binary-only/` and `bazel-java-binary-only/`.
 4. **Mode D, Python** (the runfiles symlink rule and the venv entrypoint check). Caller: `bazel-py-binary-only/`.
 5. **Mode E** (staging contract plus `buildx --output type=oci`). This needs Docker on the runner, which the docker-multiarch runner already has. Caller: `bazel-dockerfile/`.
 6. **Mode F** (`packaging: none`, and `bazel test //...` with the JUnit report).

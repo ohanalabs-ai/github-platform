@@ -1,0 +1,260 @@
+{
+  "about": "Golden vectors for the platform's layer writer (packaging strategy (i), products/devsecops-docker/DESIGN-bazel-build-coverage.md). The TypeScript writer in actions/oci/ must produce tar_sha256 byte for byte for every vector. oci_layer.py (next to this file) is the reference implementation and is never run in CI.",
+  "generator": "python3 -I oci_layer.py --vectors (the synthetic section); the recorded section was produced by the example repo's proofs on 2026-12-02 and re-checked with this oci_layer.py",
+  "python": "3.14.7 (tarfile PAX_FORMAT)",
+  "args_format": "DEST=SRC[:MODE], paths relative to the fixture root",
+  "synthetic": [
+    {
+      "name": "file-explicit-mode",
+      "why": "one static binary at a fixed path with an explicit mode (Go, Rust, static C++)",
+      "fixture": [
+        {
+          "path": "bin-arm64",
+          "type": "file",
+          "content": "\u007fELF fake binary\n"
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin-arm64:0755"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "f0fb560d142d8e93cf06df7615c2868361a7af58035b13b06c7f11f19cb2a5e0",
+      "entries": [
+        "d 0755 0 usr",
+        "d 0755 0 usr/local",
+        "d 0755 0 usr/local/bin",
+        "f 0755 17 usr/local/bin/server"
+      ]
+    },
+    {
+      "name": "file-default-modes",
+      "why": "no MODE: 0644 for a non-executable file (a deploy jar), 0755 for an executable one",
+      "fixture": [
+        {
+          "path": "server_deploy.jar",
+          "type": "file",
+          "content": "PK fake jar\n"
+        },
+        {
+          "path": "tool",
+          "type": "file",
+          "content": "#!/bin/true\n",
+          "executable": true
+        }
+      ],
+      "args": [
+        "/app/server_deploy.jar=server_deploy.jar",
+        "/usr/local/bin/tool=tool"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "eeb91e933641dd19304a1c574021d7e8f7c9b3275a8992413ed6eaf95ed630ed",
+      "entries": [
+        "d 0755 0 app",
+        "f 0644 12 app/server_deploy.jar",
+        "d 0755 0 usr",
+        "d 0755 0 usr/local",
+        "d 0755 0 usr/local/bin",
+        "f 0755 12 usr/local/bin/tool"
+      ]
+    },
+    {
+      "name": "tree-relative-symlink-kept",
+      "why": "rules_python venv: bin/python3 -> ../../interp/bin/python3 stays inside the tree, so it stays a link",
+      "fixture": [
+        {
+          "path": "r/interp/bin/python3",
+          "type": "file",
+          "content": "fake interpreter\n",
+          "executable": true
+        },
+        {
+          "path": "r/_main/venv/bin/python3",
+          "type": "symlink",
+          "target": "../../../interp/bin/python3"
+        },
+        {
+          "path": "r/_main/app.py",
+          "type": "file",
+          "content": "print('ok')\n"
+        }
+      ],
+      "args": [
+        "/app/server.runfiles=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "7f3d73c34405ae97ce72b79f4c7fd10339567993d38c53403da3659fa4de2de1",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/server.runfiles",
+        "d 0755 0 app/server.runfiles/_main",
+        "f 0644 12 app/server.runfiles/_main/app.py",
+        "d 0755 0 app/server.runfiles/_main/venv",
+        "d 0755 0 app/server.runfiles/_main/venv/bin",
+        "l 0777 0 app/server.runfiles/_main/venv/bin/python3 -> ../../../interp/bin/python3",
+        "d 0755 0 app/server.runfiles/interp",
+        "d 0755 0 app/server.runfiles/interp/bin",
+        "f 0755 17 app/server.runfiles/interp/bin/python3"
+      ]
+    },
+    {
+      "name": "tree-absolute-symlink-dereferenced",
+      "why": "Bazel runfiles point at the execroot and the source tree with absolute links: copy the target's bytes",
+      "fixture": [
+        {
+          "path": "outside/server.py",
+          "type": "file",
+          "content": "print('from the source tree')\n"
+        },
+        {
+          "path": "r/_main/server.py",
+          "type": "symlink_abs",
+          "target": "outside/server.py"
+        }
+      ],
+      "args": [
+        "/app/server.runfiles=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "f15ce0df6c8df9f6ff4a0e751becee9a4616ec8a580b5760436acdb9e230f3f2",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/server.runfiles",
+        "d 0755 0 app/server.runfiles/_main",
+        "f 0644 30 app/server.runfiles/_main/server.py"
+      ]
+    },
+    {
+      "name": "tree-relative-symlink-escaping-dereferenced",
+      "why": "a relative link that leaves the tree cannot be kept (its target is not in the layer): dereference it",
+      "fixture": [
+        {
+          "path": "outside.txt",
+          "type": "file",
+          "content": "outside\n"
+        },
+        {
+          "path": "r/data/link.txt",
+          "type": "symlink",
+          "target": "../../outside.txt"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "5094928f22f1aae6c6d684eb68b7ce60aa8e28e1235cf17c627da73b6688e72c",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/r",
+        "d 0755 0 app/r/data",
+        "f 0644 8 app/r/data/link.txt"
+      ]
+    },
+    {
+      "name": "long-path-pax-header",
+      "why": "names over 100 bytes (real runfiles paths are) need a pax 'x' header before the entry",
+      "fixture": [
+        {
+          "path": "r/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/lib/libpython3.13.so",
+          "type": "file",
+          "content": "fake so\n"
+        }
+      ],
+      "args": [
+        "/app/server.runfiles=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "5f9fe7cea25cb0f5ecda01d0ad486f0c1b994ed19ea53e6a3c2540dea06113e2",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/server.runfiles",
+        "d 0755 0 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu",
+        "d 0755 0 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu",
+        "d 0755 0 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/lib",
+        "f 0644 8 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/lib/libpython3.13.so"
+      ]
+    }
+  ],
+  "recorded": [
+    {
+      "name": "go-binary-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-go-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_go 0.65.0, Go 1.26.11)",
+      "args": [
+        "/usr/local/bin/server=bin-amd64:0755"
+      ],
+      "inputs": [
+        {
+          "src": "bin-amd64",
+          "sha256": "b400d45d52f3b6ba0eb4f924188618de22dceb19e98126f6b31e1b0b256dc98a",
+          "size": 5779618
+        }
+      ],
+      "tar_sha256": "1a52c1e45b3d46e6ed27e96fec7bbf10ef6e14839a021a4c56b1a8f04bd4a09a"
+    },
+    {
+      "name": "go-binary-arm64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-go-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_arm64",
+      "args": [
+        "/usr/local/bin/server=bin-arm64:0755"
+      ],
+      "inputs": [
+        {
+          "src": "bin-arm64",
+          "sha256": "ba396c7136e01869ac0c8698a13cc559ab29065b2e69f726772e03548d0a7310",
+          "size": 5374114
+        }
+      ],
+      "tar_sha256": "b32ea6d39e59eb887d99d9dd7cc127069c17432787a9247fd5e6c7fb99728ad0"
+    },
+    {
+      "name": "java-deploy-jar",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-java-binary-only",
+      "bazel": "bazel build //:server_deploy.jar (Bazel 9.3.3, rules_java 9.9.0, remotejdk_21)",
+      "args": [
+        "/app/server_deploy.jar=server_deploy.jar:0644"
+      ],
+      "inputs": [
+        {
+          "src": "server_deploy.jar",
+          "sha256": "6fc93da35c45aca6e64671a0a744cc71acdce2379734380dcdc7f9f56725dea4",
+          "size": 2289
+        }
+      ],
+      "tar_sha256": "474883725c912718e402bb5b0d3028ae35775f105cd193558b5343c5b6806254"
+    },
+    {
+      "name": "workspace-legacy-go-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-workspace-legacy",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 7.7.3, WORKSPACE, rules_go 0.65.0)",
+      "args": [
+        "/usr/local/bin/server=bin-amd64:0755"
+      ],
+      "inputs": [
+        {
+          "src": "bin-amd64",
+          "sha256": "ad7fb2f062a49fcd3565ded5d8bd8ac000e709afc6d5d6e698a0c9421310d7d1",
+          "size": 5779618
+        }
+      ],
+      "tar_sha256": "f40ba44ca70329b4eac880b56e31c8efa4d35ae08dc7b4e1e0716722a6fa2f6f"
+    },
+    {
+      "name": "py-runfiles-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-py-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_python 2.5.2, hermetic CPython 3.13)",
+      "args": [
+        "/app/server=<bazel-bin>/server:0755",
+        "/app/server.runfiles=<bazel-bin>/server.runfiles"
+      ],
+      "inputs": [
+        {
+          "src": "<bazel-bin>/server + server.runfiles/",
+          "note": "1833 tar entries, exactly 1 kept symlink (_main/_server.venv/bin/python3 -> ../../../rules_python++python+python_3_13_x86_64-unknown-linux-gnu/bin/python3); reproducible only from the Bazel build"
+        }
+      ],
+      "tar_sha256": "79be33dd46d8a63518da03428a961d32d9ef6b98dc33b5bcfbedd92a0accb706"
+    }
+  ]
+}
