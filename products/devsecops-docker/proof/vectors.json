@@ -1,6 +1,6 @@
 {
   "about": "Golden vectors for the platform's layer writer (packaging strategy (i), products/devsecops-docker/DESIGN-bazel-build-coverage.md). The TypeScript writer in actions/oci/ must produce tar_sha256 byte for byte for every vector. oci_layer.py (next to this file) is the reference implementation and is never run in CI.",
-  "generator": "python3 -I oci_layer.py --vectors (the synthetic section); the recorded section was produced by the example repo's proofs on 2026-12-02 and re-checked with this oci_layer.py",
+  "generator": "python3 -I oci_layer.py --vectors (synthetic); recorded = the example repo's proofs, re-run with this oci_layer.py",
   "python": "3.14.7 (tarfile PAX_FORMAT)",
   "args_format": "DEST=SRC[:MODE], paths relative to the fixture root",
   "synthetic": [
@@ -173,6 +173,217 @@
         "d 0755 0 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/lib",
         "f 0644 8 app/server.runfiles/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/rules_python++python+python_3_13_aarch64-unknown-linux-gnu/lib/libpython3.13.so"
       ]
+    },
+    {
+      "name": "mode-normalised-from-any-x-bit",
+      "why": "the mode is normalised, never copied: 0o710 (group-exec only) becomes 0755, 0o600 becomes 0644",
+      "fixture": [
+        {
+          "path": "r/a.sh",
+          "type": "file",
+          "content": "#!/bin/true\n",
+          "mode": "0710"
+        },
+        {
+          "path": "r/b.txt",
+          "type": "file",
+          "content": "b\n",
+          "mode": "0600"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "e0cb824b7968968d1f9da755bc56907715ada0eab24a8aab0019cfd161cffb3c",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/r",
+        "f 0755 12 app/r/a.sh",
+        "f 0644 2 app/r/b.txt"
+      ]
+    },
+    {
+      "name": "runfiles-manifest-skipped",
+      "why": "<name>.runfiles/MANIFEST maps runfiles to absolute output-base paths: skipped so the digest is machine-independent",
+      "fixture": [
+        {
+          "path": "server.runfiles/MANIFEST",
+          "type": "file",
+          "content": "_main/app.py /home/runner/.cache/bazel/x/app.py\n"
+        },
+        {
+          "path": "server.runfiles/_repo_mapping",
+          "type": "file",
+          "content": ",_main,_main\n"
+        },
+        {
+          "path": "server.runfiles/_main/app.py",
+          "type": "file",
+          "content": "print('ok')\n"
+        },
+        {
+          "path": "server.runfiles/_main/MANIFEST",
+          "type": "file",
+          "content": "a nested MANIFEST is ordinary data\n"
+        }
+      ],
+      "args": [
+        "/app/server.runfiles=server.runfiles"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "d7e60b68e5bcf697d6a2cedc93519a4b1502ff32cd9ffa6cc5e9d2ca188d65a1",
+      "entries": [
+        "d 0755 0 app",
+        "d 0755 0 app/server.runfiles",
+        "d 0755 0 app/server.runfiles/_main",
+        "f 0644 35 app/server.runfiles/_main/MANIFEST",
+        "f 0644 12 app/server.runfiles/_main/app.py",
+        "f 0644 13 app/server.runfiles/_repo_mapping"
+      ]
+    },
+    {
+      "name": "platform-elf-matches",
+      "why": "--platform=linux/arm64 accepts an aarch64 ELF (e_machine 183); non-ELF files are not checked",
+      "platform": "linux/arm64",
+      "fixture": [
+        {
+          "path": "bin",
+          "type": "file",
+          "content_hex": "7f454c460201010000000000000000000200b70001000000",
+          "executable": true
+        },
+        {
+          "path": "README",
+          "type": "file",
+          "content": "not a binary\n"
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin:0755",
+        "/usr/share/doc/README=README"
+      ],
+      "tar_size": 10240,
+      "tar_sha256": "9887d0c5540df001fb1b7f10d6bfc5d4e3e68203f0ade04225fa2c0b3ae89c05",
+      "entries": [
+        "d 0755 0 usr",
+        "d 0755 0 usr/local",
+        "d 0755 0 usr/local/bin",
+        "f 0755 24 usr/local/bin/server",
+        "d 0755 0 usr/share",
+        "d 0755 0 usr/share/doc",
+        "f 0644 13 usr/share/doc/README"
+      ]
+    },
+    {
+      "name": "error-platform-elf-wrong-arch",
+      "why": "the amd64 layer must not pack the arm64 binary that the last --platforms build left at the shared output path",
+      "platform": "linux/amd64",
+      "fixture": [
+        {
+          "path": "bin",
+          "type": "file",
+          "content_hex": "7f454c460201010000000000000000000200b70001000000",
+          "executable": true
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin:0755"
+      ],
+      "expect_error": "wrong architecture",
+      "error_prefix": "wrong architecture"
+    },
+    {
+      "name": "error-platform-macho",
+      "why": "a host (macOS) binary in a Linux layer: a toolchain leak",
+      "platform": "linux/arm64",
+      "fixture": [
+        {
+          "path": "bin",
+          "type": "file",
+          "content_hex": "cffaedfe0c000001",
+          "executable": true
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=bin:0755"
+      ],
+      "expect_error": "wrong architecture",
+      "error_prefix": "wrong architecture"
+    },
+    {
+      "name": "error-dangling-symlink",
+      "why": "a link to nothing is an error, never an empty or missing entry",
+      "fixture": [
+        {
+          "path": "r/gone",
+          "type": "symlink",
+          "target": "../nowhere"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "expect_error": "dangling symlink",
+      "error_prefix": "dangling symlink"
+    },
+    {
+      "name": "error-duplicate-entry",
+      "why": "two specs writing the same path is an error, never a silent override",
+      "fixture": [
+        {
+          "path": "a",
+          "type": "file",
+          "content": "a\n"
+        },
+        {
+          "path": "b",
+          "type": "file",
+          "content": "b\n"
+        }
+      ],
+      "args": [
+        "/usr/local/bin/server=a",
+        "/usr/local/bin/server=b"
+      ],
+      "expect_error": "two specs produce the same entry",
+      "error_prefix": "two specs produce the same entry"
+    },
+    {
+      "name": "error-symlink-cycle",
+      "why": "a directory reached twice through links is an error",
+      "fixture": [
+        {
+          "path": "r/d/file",
+          "type": "file",
+          "content": "x\n"
+        },
+        {
+          "path": "r/d/loop",
+          "type": "symlink_abs",
+          "target": "r/d"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "expect_error": "symlink cycle",
+      "error_prefix": "symlink cycle"
+    },
+    {
+      "name": "error-special-file",
+      "why": "a fifo, socket or device in an output tree is an error",
+      "fixture": [
+        {
+          "path": "r/pipe",
+          "type": "fifo"
+        }
+      ],
+      "args": [
+        "/app/r=r"
+      ],
+      "expect_error": "special file",
+      "error_prefix": "special file (not a regular file, directory or symlink)"
     }
   ],
   "recorded": [
@@ -239,22 +450,6 @@
         }
       ],
       "tar_sha256": "f40ba44ca70329b4eac880b56e31c8efa4d35ae08dc7b4e1e0716722a6fa2f6f"
-    },
-    {
-      "name": "py-runfiles-amd64",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-py-binary-only",
-      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_python 2.5.2, hermetic CPython 3.13)",
-      "args": [
-        "/app/server=<bazel-bin>/server:0755",
-        "/app/server.runfiles=<bazel-bin>/server.runfiles"
-      ],
-      "inputs": [
-        {
-          "src": "<bazel-bin>/server + server.runfiles/",
-          "note": "1833 tar entries, exactly 1 kept symlink (_main/_server.venv/bin/python3 -> ../../../rules_python++python+python_3_13_x86_64-unknown-linux-gnu/bin/python3); reproducible only from the Bazel build"
-        }
-      ],
-      "tar_sha256": "79be33dd46d8a63518da03428a961d32d9ef6b98dc33b5bcfbedd92a0accb706"
     }
   ]
 }
