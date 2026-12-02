@@ -1,0 +1,909 @@
+# 📦 oci-build-cicd — the docker-multiarch-cicd.yaml pipeline for images built WITHOUT a Dockerfile:
+# Bazel (rules_oci) today; Nix and Bazel+Nix are later phases of
+# https://github.com/ohanalabs-ai/github-platform/issues/82.
+#
+# Same jobs (pr-build, pr-delete, ref-build, release-build, github-release, slsa), same tag scheme
+# (PR <base>/pr/<N>:<sha> / :<sha7> / :head-<head-sha>; ref <base>:<ref>-<sha7> + :<sha>; release <base>:<tag>
+# + :<sha> (+ :latest)), same outputs (image_ref, image_digest, image_base, build_identity, builder_id, …) and the
+# same attestation-mode behaviour as docker-multiarch-cicd.yaml, so docker-image-security.yaml,
+# docker-image-attest.yaml and docker-scan-attest.yaml compose with it unchanged (pass
+# `signer-workflow: ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml` to the attest
+# reusable: its default names the Docker builder).
+#
+# Only the BUILD step differs. The repo owns the image target (input bazel-image-target, an oci_image or
+# oci_image_index, and so its platforms); this workflow owns the registry, the name and the tags:
+#   bazel build <target>  →  an OCI image layout on disk  →  crane push (pinned)  →  crane tag
+# The pushed digest is checked against the layout's root digest. No Docker daemon, no QEMU.
+#
+# Toolchain (actions/oci/tools.ts): bazelisk v1.31.0 and crane v0.22.1 pinned by version + SHA-256; Bazel is
+# the exact version in <context>/.bazelversion, its download verified by bazelisk (BAZELISK_VERIFY_SHA256).
+# Cache: actions/cache on ~/.cache/oci-bazel = Bazel's --disk_cache + --repository_cache + bazelisk's
+# downloads, keyed on runner OS/arch, image suffix and the hash of .bazelversion + MODULE.bazel.lock.
+# With a committed MODULE.bazel.lock the build runs --lockfile_mode=error (a stale lock fails).
+#
+# All step logic is TypeScript under actions/oci/ run by actions/github-script (checked out at this
+# reusable's own commit, job.workflow_sha), covered by actions/oci/lib.test.ts.
+#
+# Not carried over from docker-multiarch-cicd.yaml: free-disk-space (Bazel builds no Docker layers on the
+# runner's disk), docker-review (no Dockerfile), the compose inputs, and the OCI labels docker/metadata-action
+# adds — labels belong to the image target (rules_oci `labels`), so the built digest is the pushed digest.
+name: 📦 oci-build-cicd
+run-name: 📦 OCI image (${{ inputs.builder }} ${{ inputs.bazel-image-target }}) for ${{ github.event_name == 'pull_request' && format('PR {0}', github.event.pull_request.number) || github.ref_name }}
+
+on:
+  workflow_call:
+    inputs:
+      github-actions-runner:
+        description: Where to run (a Linux x64 or arm64 runner).
+        required: false
+        type: string
+        default: ubuntu-latest
+      github-job-timeout-minutes:
+        description: Per-job timeout for the build jobs. A cold Bazel build (no cache) of a small Go image takes about 3-5 minutes.
+        type: number
+        default: 20
+        required: false
+      builder:
+        description: >-
+          What builds the image: bazel | nix | bazel-nix. This version implements `bazel` only; nix and
+          bazel-nix fail with an explicit error (later phases of ohanalabs-ai/github-platform#82).
+        required: false
+        type: string
+        default: bazel
+      context:
+        description: >-
+          Directory of the build, relative to the repository root: for bazel, the Bazel module root (the
+          directory with MODULE.bazel, MODULE.bazel.lock and .bazelversion), e.g. `bazel` in a repo that keeps
+          one build per directory.
+        required: false
+        type: string
+        default: .
+      bazel-image-target:
+        description: >-
+          The Bazel target that builds the image: an oci_image (one platform) or an oci_image_index (several),
+          from rules_oci. Its output (an OCI image layout) is what gets pushed.
+        required: false
+        type: string
+        default: //:image
+      bazel-args:
+        description: Extra Bazel flags for build/cquery/info, one per line (e.g. --config=ci). Never pass secrets here.
+        required: false
+        type: string
+        default: ""
+      registry:
+        description: Default registry for all builds.
+        required: false
+        type: string
+        default: ghcr.io
+      platforms:
+        description: >-
+          Platforms the image MUST contain. Bazel builds the platforms the target declares (an
+          oci_image_index over a platform transition); this input does not change the build, it is checked:
+          a missing platform fails the job, an extra one is a warning.
+        required: false
+        type: string
+        default: linux/amd64,linux/arm64
+      image-name-suffix:
+        description: >-
+          Optional path suffix appended to the image base for repos that publish several images (e.g. "bazel" ->
+          ghcr.io/<owner>/<repo>/bazel). On Docker Hub (tag builds) it is joined with a dash (<owner>/<repo>-<suffix>).
+        required: false
+        type: string
+        default: ""
+      dockerhub-registry:
+        description: Optional Docker Hub registry hostname for release mirroring.
+        required: false
+        type: string
+        default: docker.io
+      dockerhub-namespace:
+        description: Optional Docker Hub namespace for release mirroring (kept for parity with docker-multiarch-cicd.yaml).
+        required: false
+        type: string
+        default: ${{ github.repository_owner }}
+      push-attestations:
+        description: >-
+          Force GitHub-native attestations (actions/attest-build-provenance + push to the registry). Only works
+          where GitHub Artifact Attestations are available (public repos; private repos need GitHub Enterprise Cloud).
+          Prefer attestation-mode; this input is kept as an override.
+        required: false
+        type: string
+        default: "false"
+      attestation-mode:
+        description: >-
+          How the image digest gets verifiable build provenance (as in docker-multiarch-cicd.yaml).
+          auto (default): public repo -> GitHub attestations; private repo -> none here (sign with the org's key in a
+          following docker-image-attest.yaml job). github: force GitHub attestations. cosign: EXPLICIT opt-in to
+          Sigstore keyless (writes the repo/workflow/digest to the PUBLIC Rekor log). none: skip provenance.
+        required: false
+        type: string
+        default: auto
+      dockerhub-registry-username:
+        description: Optional Docker Hub registry username to publish release images.
+        required: false
+        type: string
+      dockerhub-registry-token:
+        description: Optional Docker Hub registry token to publish release images.
+        required: false
+        type: string
+      slsa-build-level:
+        description: User-declared SLSA Build level for this pipeline (reported, not certified).
+        required: false
+        type: string
+        default: "2"
+      slsa-signer-workflow:
+        description: Reusable workflow identity used to verify artifact attestations with gh attestation verify.
+        required: false
+        type: string
+        default: ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml
+
+    outputs:
+      image_tag:
+        description: Full image reference produced by ref-build (e.g. ghcr.io/org/repo/suffix:main-abc1234). Empty when ref-build was skipped.
+        value: ${{ jobs.ref-build.outputs.image_tag }}
+      image_base:
+        description: Image base without tag (e.g. ghcr.io/org/repo/suffix). Empty when ref-build was skipped.
+        value: ${{ jobs.ref-build.outputs.image_base }}
+      short_sha:
+        description: 7-character SHA used in the tag. Empty when ref-build was skipped.
+        value: ${{ jobs.ref-build.outputs.short_sha }}
+      effective_ref:
+        description: Git ref name (branch or tag) used for the build. Empty when ref-build was skipped.
+        value: ${{ jobs.ref-build.outputs.effective_ref }}
+      image_ref:
+        description: >-
+          Digest-pinned reference (<image-base>@sha256:…) of the image THIS run built — the PR build
+          (<base>/pr/<N>@…), the branch/ref build, or the tag release build. Empty when nothing was built (e.g. a
+          closed PR). Compose a scan with `needs: <build-job>` and `needs.<build-job>.outputs.image_ref`.
+        value: ${{ jobs.pr-build.outputs.image_ref || jobs.ref-build.outputs.image_ref || jobs.release-build.outputs.image_ref }}
+      image_digest:
+        description: Digest (sha256:…) of the image this run built (PR, ref or release build). Empty when nothing was built.
+        value: ${{ jobs.pr-build.outputs.image_digest || jobs.ref-build.outputs.image_digest || jobs.release-build.outputs.image_digest }}
+      build_identity:
+        description: >-
+          The ref/release build job's identity for provenance: base64(JSON) of its GitHub OIDC claims
+          (job_workflow_ref = THIS reusable) — never the token. Pass it with image_ref to docker-image-attest.yaml.
+          Empty for PR builds and when the caller did not grant `id-token: write`.
+        value: ${{ jobs.ref-build.outputs.build_identity || jobs.release-build.outputs.build_identity }}
+      builder_id:
+        description: The builder.id the provenance will carry (https://github.com/<this reusable>@<ref>). Empty when build_identity is.
+        value: ${{ jobs.ref-build.outputs.builder_id || jobs.release-build.outputs.builder_id }}
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
+  pull-requests: write
+
+env:
+  REGISTRY: ${{ inputs.registry || 'ghcr.io' }}
+  PLATFORMS: ${{ inputs.platforms || 'linux/amd64,linux/arm64' }}
+  # Provenance mechanism, resolved exactly as in docker-multiarch-cicd.yaml (see the attestation-mode input).
+  ATTEST_MODE: ${{ inputs.attestation-mode != '' && inputs.attestation-mode != 'auto' && inputs.attestation-mode || (inputs.push-attestations == 'true' && 'github') || (github.event.repository.visibility == 'private' && 'none') || 'github' }}
+  PUSH_ATTESTATIONS: ${{ (inputs.attestation-mode == 'github' || (inputs.attestation-mode != 'cosign' && inputs.attestation-mode != 'none' && (inputs.push-attestations == 'true' || github.event.repository.visibility != 'private'))) && 'true' || 'false' }}
+
+# One group per IMAGE and per EVENT (+ PR number), for the reasons docker-multiarch-cicd.yaml documents.
+concurrency:
+  group: ${{ github.workflow }}-oci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.image-name-suffix }}-${{ inputs.bazel-image-target }}
+  cancel-in-progress: false
+
+jobs:
+  pr-build:
+    name: 🏗️ pr-build
+    timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ${{ inputs.github-actions-runner }}
+    outputs:
+      image_base: ${{ steps.push.outputs.image-base }}
+      image_digest: ${{ steps.push.outputs.digest }}
+      image_ref: ${{ steps.push.outputs.digest && format('{0}@{1}', steps.push.outputs.image-base, steps.push.outputs.digest) || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Load the oci helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .oci-platform
+          sparse-checkout: |
+            actions/oci
+          persist-credentials: false
+
+      - name: 🧭 image name and tags (PR)
+        id: vars
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: pr
+          BUILDER: ${{ inputs.builder }}
+          REGISTRY: ${{ env.REGISTRY }}
+          IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/vars.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 💾 Bazel cache (disk cache + repository cache + bazelisk downloads)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/oci-bazel
+          key: oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-${{ github.sha }}
+          restore-keys: |
+            oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-
+            oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-
+
+      - name: 🔧 toolchain (bazelisk + Bazel + crane, pinned)
+        id: tools
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUILDER: ${{ inputs.builder }}
+          CONTEXT: ${{ inputs.context }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/tools.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🏗️ build (${{ inputs.builder }} ${{ inputs.bazel-image-target }})
+        id: build
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUILDER: ${{ inputs.builder }}
+          CONTEXT: ${{ inputs.context }}
+          TARGET: ${{ inputs.bazel-image-target }}
+          PLATFORMS: ${{ env.PLATFORMS }}
+          BAZEL_ARGS: ${{ inputs.bazel-args }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/build.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 📤 push (PR + SHA tags, no latest)
+        id: push
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          LAYOUT: ${{ steps.build.outputs.layout }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.vars.outputs.tags }}
+          REGISTRY: ${{ env.REGISTRY }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/push.ts`);
+            await run({ core, exec, github, context });
+
+      - name: Attest build provenance (PR)
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
+        with:
+          subject-name: ${{ steps.push.outputs.image-base }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
+
+      - name: Generate SBOM (PR)
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
+        with:
+          image: ${{ steps.push.outputs.subject }}
+          output-file: sbom-pr.spdx.json
+
+      - name: Attest SBOM (PR)
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-sbom@5026d3663739160db546203eeaffa6aa1c51a4d6 # v1.4.1
+        with:
+          subject-name: ${{ steps.push.outputs.image-base }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom-pr.spdx.json
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
+
+      - name: Install cosign (attestation-mode cosign)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Generate SBOM for cosign attestation
+        if: env.ATTEST_MODE == 'cosign'
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
+        with:
+          image: ${{ steps.push.outputs.subject }}
+          output-file: sbom-pr-cosign.spdx.json
+          upload-artifact: false
+
+      - name: 🔏 sign + attest SLSA provenance with cosign (keyless)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SUBJECT: ${{ steps.push.outputs.subject }}
+          SBOM_FILE: sbom-pr-cosign.spdx.json
+          BUILD_TYPE: https://github.com/ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml
+          COSIGN_YES: "true"
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/cosign.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 💬 comment PR with the image metadata
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: pr
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          IMAGE: ${{ steps.push.outputs.image-base }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ steps.vars.outputs.tags }}
+          IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
+          BUILDER: ${{ inputs.builder }}
+          TARGET: ${{ inputs.bazel-image-target }}
+          PLATFORMS: ${{ steps.build.outputs.platforms }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/comment.ts`);
+            await run({ core, exec, github, context });
+
+  pr-delete:
+    name: 🗑️ pr-delete
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ${{ inputs.github-actions-runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Load the oci helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .oci-platform
+          sparse-checkout: |
+            actions/oci
+          persist-credentials: false
+
+      - name: 🗑️ delete the GHCR package of this PR
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/delete.ts`);
+            await run({ core, exec, github, context });
+
+  ref-build:
+    name: 🧱 ref-build
+    timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
+    if: |
+      (github.event_name == 'push' && github.ref_type == 'branch') ||
+      (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true) ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.github-actions-runner }}
+    outputs:
+      effective_ref: ${{ steps.vars.outputs.effective_ref }}
+      effective_sha: ${{ steps.vars.outputs.effective_sha }}
+      short_sha: ${{ steps.vars.outputs.short_sha }}
+      image_base: ${{ steps.push.outputs.image-base }}
+      image_tag: ${{ steps.vars.outputs.image_tag }}
+      image_description: ${{ steps.vars.outputs.image_description }}
+      image_digest: ${{ steps.push.outputs.digest }}
+      image_ref: ${{ steps.push.outputs.digest && format('{0}@{1}', steps.push.outputs.image-base, steps.push.outputs.digest) || '' }}
+      image_subject: ${{ steps.push.outputs.subject }}
+      image_platforms: ${{ steps.build.outputs.platforms }}
+      build_identity: ${{ steps.build_identity.outputs.build-identity }}
+      builder_id: ${{ steps.build_identity.outputs.builder-id }}
+      report_title: SLSA verification (merge/ref build)
+      pr_number: ${{ steps.vars.outputs.pr_number }}
+      comment_enabled: ${{ steps.vars.outputs.comment_enabled }}
+      image_suffix: ${{ steps.vars.outputs.image_suffix }}
+    steps:
+      - name: Checkout effective branch
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || github.ref_name }}
+          persist-credentials: false
+
+      - name: Load the oci + build-identity helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .oci-platform
+          sparse-checkout: |
+            actions/oci
+            actions/docker/attest
+          persist-credentials: false
+
+      - name: 🧭 image name and tags (ref)
+        id: vars
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: ref
+          BUILDER: ${{ inputs.builder }}
+          REGISTRY: ${{ env.REGISTRY }}
+          IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/vars.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 💾 Bazel cache (disk cache + repository cache + bazelisk downloads)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/oci-bazel
+          key: oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-${{ github.sha }}
+          restore-keys: |
+            oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-
+            oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-
+
+      - name: 🔧 toolchain (bazelisk + Bazel + crane, pinned)
+        id: tools
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUILDER: ${{ inputs.builder }}
+          CONTEXT: ${{ inputs.context }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/tools.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🏗️ build (${{ inputs.builder }} ${{ inputs.bazel-image-target }})
+        id: build
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUILDER: ${{ inputs.builder }}
+          CONTEXT: ${{ inputs.context }}
+          TARGET: ${{ inputs.bazel-image-target }}
+          PLATFORMS: ${{ env.PLATFORMS }}
+          BAZEL_ARGS: ${{ inputs.bazel-args }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/build.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 📤 push (<ref>-<sha7> + <sha>)
+        id: push
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          LAYOUT: ${{ steps.build.outputs.layout }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.vars.outputs.tags }}
+          REGISTRY: ${{ env.REGISTRY }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/push.ts`);
+            await run({ core, exec, github, context });
+
+      - name: Attest build provenance
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
+        with:
+          subject-name: ${{ steps.push.outputs.image-base }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
+
+      - name: Generate SBOM
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
+        with:
+          image: ${{ steps.push.outputs.subject }}
+          output-file: sbom-ref.spdx.json
+
+      - name: Attest SBOM
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-sbom@5026d3663739160db546203eeaffa6aa1c51a4d6 # v1.4.1
+        with:
+          subject-name: ${{ steps.push.outputs.image-base }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom-ref.spdx.json
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
+
+      - name: 🪪 build identity (OIDC claims for docker-image-attest.yaml)
+        id: build_identity
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/docker/attest/identity.ts`);
+            await run({ core, exec, github, context });
+
+      - name: Install cosign (attestation-mode cosign)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Generate SBOM for cosign attestation
+        if: env.ATTEST_MODE == 'cosign'
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
+        with:
+          image: ${{ steps.push.outputs.subject }}
+          output-file: sbom-ref-cosign.spdx.json
+          upload-artifact: false
+
+      - name: 🔏 sign + attest SLSA provenance with cosign (keyless)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SUBJECT: ${{ steps.push.outputs.subject }}
+          SBOM_FILE: sbom-ref-cosign.spdx.json
+          BUILD_TYPE: https://github.com/ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml
+          COSIGN_YES: "true"
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/cosign.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 💬 comment the merged PR with the image metadata
+        if: steps.vars.outputs.comment_enabled == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: ref
+          PR_NUMBER: ${{ steps.vars.outputs.pr_number }}
+          IMAGE: ${{ steps.push.outputs.image-base }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ steps.vars.outputs.tags }}
+          IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
+          BUILDER: ${{ inputs.builder }}
+          TARGET: ${{ inputs.bazel-image-target }}
+          PLATFORMS: ${{ steps.build.outputs.platforms }}
+          REF_NAME: ${{ steps.vars.outputs.effective_ref }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/comment.ts`);
+            await run({ core, exec, github, context });
+
+  release-build:
+    name: 🏷️ release
+    timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ${{ inputs.github-actions-runner }}
+    outputs:
+      effective_ref: ${{ steps.vars.outputs.tag }}
+      effective_sha: ${{ steps.vars.outputs.sha }}
+      short_sha: ${{ steps.vars.outputs.short_sha }}
+      image_base: ${{ steps.push.outputs.image-base }}
+      image_digest: ${{ steps.push.outputs.digest }}
+      image_ref: ${{ steps.push.outputs.digest && format('{0}@{1}', steps.push.outputs.image-base, steps.push.outputs.digest) || '' }}
+      image_subject: ${{ steps.push.outputs.subject }}
+      build_identity: ${{ steps.build_identity.outputs.build-identity }}
+      builder_id: ${{ steps.build_identity.outputs.builder-id }}
+      report_title: SLSA verification (release build)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Load the oci + build-identity helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .oci-platform
+          sparse-checkout: |
+            actions/oci
+            actions/docker/attest
+          persist-credentials: false
+
+      - name: 🧭 image name and tags (release)
+        id: vars
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: release
+          BUILDER: ${{ inputs.builder }}
+          REGISTRY: ${{ env.REGISTRY }}
+          IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
+          PUSH_LATEST: "true"
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/vars.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 💾 Bazel cache (disk cache + repository cache + bazelisk downloads)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/oci-bazel
+          key: oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-${{ github.sha }}
+          restore-keys: |
+            oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-${{ hashFiles(format('{0}/.bazelversion', inputs.context), format('{0}/MODULE.bazel.lock', inputs.context)) }}-
+            oci-bazel-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image-name-suffix }}-
+
+      - name: 🔧 toolchain (bazelisk + Bazel + crane, pinned)
+        id: tools
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUILDER: ${{ inputs.builder }}
+          CONTEXT: ${{ inputs.context }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/tools.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🏗️ build (${{ inputs.builder }} ${{ inputs.bazel-image-target }})
+        id: build
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUILDER: ${{ inputs.builder }}
+          CONTEXT: ${{ inputs.context }}
+          TARGET: ${{ inputs.bazel-image-target }}
+          PLATFORMS: ${{ env.PLATFORMS }}
+          BAZEL_ARGS: ${{ inputs.bazel-args }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/build.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 📤 push (<tag> + <sha> (+ latest))
+        id: push
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          LAYOUT: ${{ steps.build.outputs.layout }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.vars.outputs.tags }}
+          REGISTRY: ${{ env.REGISTRY }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/push.ts`);
+            await run({ core, exec, github, context });
+
+      - name: Attest build provenance
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
+        with:
+          subject-name: ${{ steps.push.outputs.image-base }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
+
+      - name: Generate SBOM
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
+        with:
+          image: ${{ steps.push.outputs.subject }}
+          output-file: sbom-tag.spdx.json
+
+      - name: Attest SBOM
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-sbom@5026d3663739160db546203eeaffa6aa1c51a4d6 # v1.4.1
+        with:
+          subject-name: ${{ steps.push.outputs.image-base }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom-tag.spdx.json
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
+
+      - name: 🪪 build identity (OIDC claims for docker-image-attest.yaml)
+        id: build_identity
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/docker/attest/identity.ts`);
+            await run({ core, exec, github, context });
+
+      - name: Install cosign (attestation-mode cosign)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Generate SBOM for cosign attestation
+        if: env.ATTEST_MODE == 'cosign'
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
+        with:
+          image: ${{ steps.push.outputs.subject }}
+          output-file: sbom-tag-cosign.spdx.json
+          upload-artifact: false
+
+      - name: 🔏 sign + attest SLSA provenance with cosign (keyless)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SUBJECT: ${{ steps.push.outputs.subject }}
+          SBOM_FILE: sbom-tag-cosign.spdx.json
+          BUILD_TYPE: https://github.com/ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml
+          COSIGN_YES: "true"
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/cosign.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🐋 Docker Hub mirror (optional, tag builds only)
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          DH_USERNAME: ${{ inputs.dockerhub-registry-username }}
+          DH_TOKEN: ${{ inputs.dockerhub-registry-token }}
+          DH_REGISTRY: ${{ inputs.dockerhub-registry }}
+          SRC: ${{ steps.push.outputs.subject }}
+          DH_REPO: ${{ steps.vars.outputs.dockerhub_repo }}
+          TAG: ${{ steps.vars.outputs.tag }}
+          SHORT_SHA: ${{ steps.vars.outputs.short_sha }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/dockerhub.ts`);
+            await run({ core, exec, github, context });
+
+  github-release:
+    name: 📝 github-release
+    needs:
+      - release-build
+    if: ${{ needs.release-build.result == 'success' }}
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      release_url: ${{ steps.release.outputs.release_url }}
+      release_created: ${{ steps.release.outputs.release_created }}
+      release_draft: ${{ steps.release.outputs.release_draft }}
+      release_prerelease: ${{ steps.release.outputs.release_prerelease }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Load the oci helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .oci-platform
+          sparse-checkout: |
+            actions/oci
+          persist-credentials: false
+
+      - name: 📝 find or create the draft GitHub release
+        id: release
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: prepare
+          TAG_NAME: ${{ needs.release-build.outputs.effective_ref }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/release.ts`);
+            await run({ core, exec, github, context });
+
+  slsa-report:
+    name: 🛡️ slsa
+    needs:
+      - ref-build
+      - release-build
+      - github-release
+    # For a ref event release-build and github-release are skipped; for a tag event ref-build is.
+    # always() keeps those expected skips from skipping this job.
+    if: |
+      always() &&
+      (
+        needs['ref-build'].result == 'success' ||
+        (
+          needs['release-build'].result == 'success' &&
+          needs['github-release'].result == 'success'
+        )
+      )
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      packages: read
+      attestations: read
+      artifact-metadata: read
+      pull-requests: write
+    steps:
+      - name: Load the oci helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .oci-platform
+          sparse-checkout: |
+            actions/oci
+          persist-credentials: false
+
+      - name: 🛡️ resolve the SLSA report inputs
+        id: report_vars
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: resolve
+          REF_RESULT: ${{ needs['ref-build'].result }}
+          REF_SUBJECT: ${{ needs['ref-build'].outputs.image_subject }}
+          REF_IMAGE_BASE: ${{ needs['ref-build'].outputs.image_base }}
+          REF_DIGEST: ${{ needs['ref-build'].outputs.image_digest }}
+          REF_NAME: ${{ needs['ref-build'].outputs.effective_ref }}
+          REF_TITLE: ${{ needs['ref-build'].outputs.report_title }}
+          RELEASE_RESULT: ${{ needs['release-build'].result }}
+          RELEASE_SUBJECT: ${{ needs['release-build'].outputs.image_subject }}
+          RELEASE_IMAGE_BASE: ${{ needs['release-build'].outputs.image_base }}
+          RELEASE_DIGEST: ${{ needs['release-build'].outputs.image_digest }}
+          RELEASE_REF_NAME: ${{ needs['release-build'].outputs.effective_ref }}
+          RELEASE_TITLE: ${{ needs['release-build'].outputs.report_title }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/slsa.ts`);
+            await run({ core, exec, github, context });
+
+      - name: Login to GHCR
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # The same verifier docker-multiarch-cicd.yaml uses (github → gh attestation verify; cosign → cosign verify).
+      - name: Verify SLSA provenance
+        id: report
+        uses: ohanalabs-ai/actions/docker/slsa-report@main
+        with:
+          subject: ${{ steps.report_vars.outputs.subject }}
+          image-base: ${{ steps.report_vars.outputs.image_base }}
+          digest: ${{ steps.report_vars.outputs.digest }}
+          signer-workflow: ${{ inputs.slsa-signer-workflow }}
+          slsa-build-level: ${{ inputs.slsa-build-level }}
+          ref-name: ${{ steps.report_vars.outputs.ref_name }}
+          title: ${{ steps.report_vars.outputs.title }}
+          mechanism: ${{ env.ATTEST_MODE == 'none' && 'github' || env.ATTEST_MODE }}
+          attestations-pushed: ${{ env.PUSH_ATTESTATIONS }}
+          cosign-identity-regexp: ${{ env.ATTEST_MODE != 'github' && format('^https://github.com/{0}@', inputs.slsa-signer-workflow) || '' }}
+          fail-on-unverified: "true"
+
+      - name: 🛡️ summarize the verification result
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: summary
+          BUILD_TYPE: ${{ steps.report_vars.outputs.build_type }}
+          REF_NAME: ${{ steps.report_vars.outputs.ref_name }}
+          SUBJECT: ${{ steps.report_vars.outputs.subject }}
+          MODE_USED: ${{ steps.report.outputs.attested_by }}
+          STATUS: ${{ steps.report.outputs.status }}
+          VERIFIED: ${{ steps.report.outputs.verified }}
+          DECLARED_SLSA_BUILD_LEVEL: ${{ steps.report.outputs.declared_slsa_build_level }}
+          REPORT: ${{ steps.report.outputs.summary_markdown }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/slsa.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 💬 comment the merged PR with the SLSA report
+        if: |
+          steps.report_vars.outputs.build_type == 'ref' &&
+          needs['ref-build'].outputs.comment_enabled == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: slsa
+          PR_NUMBER: ${{ needs['ref-build'].outputs.pr_number }}
+          IMAGE: ${{ steps.report_vars.outputs.image_base }}
+          DIGEST: ${{ steps.report_vars.outputs.digest }}
+          SUBJECT: ${{ steps.report_vars.outputs.subject }}
+          REF_NAME: ${{ steps.report_vars.outputs.ref_name }}
+          TAGS: ${{ needs['ref-build'].outputs.image_tag }}
+          IMAGE_SUFFIX: ${{ needs['ref-build'].outputs.image_suffix }}
+          BUILDER: ${{ inputs.builder }}
+          TARGET: ${{ inputs.bazel-image-target }}
+          PLATFORMS: ${{ needs['ref-build'].outputs.image_platforms }}
+          VERIFIED: ${{ steps.report.outputs.verified }}
+          ATTESTED_BY: ${{ steps.report.outputs.attested_by }}
+          STATUS: ${{ steps.report.outputs.status }}
+          SLSA_REPORT: ${{ steps.report.outputs.summary_markdown }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/comment.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 📝 add the SLSA report and publish the GitHub release
+        if: |
+          steps.report_vars.outputs.build_type == 'release' &&
+          steps.report.outputs.verified == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: publish
+          RELEASE_ID: ${{ needs['github-release'].outputs.release_id }}
+          RELEASE_URL: ${{ needs['github-release'].outputs.release_url }}
+          TAG_NAME: ${{ steps.report_vars.outputs.ref_name }}
+          IMAGE: ${{ steps.report_vars.outputs.image_base }}
+          DIGEST: ${{ steps.report_vars.outputs.digest }}
+          SUBJECT: ${{ steps.report_vars.outputs.subject }}
+          SLSA_REPORT: ${{ steps.report.outputs.summary_markdown }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/release.ts`);
+            await run({ core, exec, github, context });

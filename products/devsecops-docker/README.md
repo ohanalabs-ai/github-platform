@@ -258,6 +258,51 @@ Nothing to flip at org level; either move to Enterprise Cloud (then set `attesta
 every `ohanalabs-ai` / `planeodev` image carries verifiable provenance; deployers can
 `WARN`/fail on images that verify with neither command.
 
+## OCI images without a Dockerfile (`oci-build-cicd.yaml`)
+
+[`oci-build-cicd.yaml`](../../.github/workflows/oci-build-cicd.yaml) is this pipeline for images a build system
+produces directly as an OCI image layout — Bazel ([rules_oci](https://github.com/bazel-contrib/rules_oci)) today;
+Nix and Bazel+Nix are the later phases of [#82](https://github.com/ohanalabs-ai/github-platform/issues/82).
+Same jobs, same tag scheme, same outputs and the same `attestation-mode` behaviour as `docker-multiarch-cicd.yaml`,
+so the scan / attest / deploy-stamp reusables compose with it unchanged. Only the build differs:
+
+| | `docker-multiarch-cicd.yaml` | `oci-build-cicd.yaml` (`builder: bazel`) |
+|---|---|---|
+| What the repo provides | a compose service + Dockerfile | a Bazel target (`bazel-image-target`, default `//:image`): an `oci_image` or `oci_image_index` |
+| Build | `docker buildx bake` (QEMU for foreign arches) | `bazel build` in `context` (cross-compiled, no Docker daemon, no QEMU) |
+| Platforms | `platforms` drives the build | the target declares them (platform transitions); `platforms` is **checked** (missing = fail) |
+| Push | buildx | `crane push` of the layout + `crane tag`; digest = the layout's root digest |
+| Cache | GHA buildx cache | `actions/cache` of `~/.cache/oci-bazel` (Bazel `--disk_cache` + `--repository_cache` + bazelisk downloads) |
+| Labels | `docker/metadata-action` | the target's `labels` (nothing mutates the built image) |
+
+Toolchain: bazelisk `v1.31.0` and crane `v0.22.1` pinned by version + SHA-256 (`actions/oci/tools.ts`); Bazel = the exact
+version in `<context>/.bazelversion`, verified by bazelisk against a pinned (or release-published) SHA-256. A committed
+`MODULE.bazel.lock` turns on `--lockfile_mode=error`. `builder: nix` / `bazel-nix` fail with an explicit error for now.
+
+```yaml
+jobs:
+  image:
+    name: 📦 bazel image
+    uses: ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml@main
+    permissions: { contents: write, packages: write, id-token: write, attestations: write, artifact-metadata: write, pull-requests: write }
+    with:
+      builder: bazel
+      context: bazel                 # the Bazel module root
+      bazel-image-target: //:image   # an oci_image_index of linux/amd64 + linux/arm64
+      image-name-suffix: bazel       # ghcr.io/<owner>/<repo>/bazel
+  scan:
+    needs: image
+    if: github.event_name == 'pull_request'
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-image-security.yaml@main
+    permissions: { contents: read, packages: read, attestations: read, pull-requests: write }
+    with:
+      image: ${{ needs.image.outputs.image_ref }}
+```
+
+For `docker-image-attest.yaml`, pass `signer-workflow: ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml`
+(its default names the Docker builder). Example caller: [planeodev/bazel-nix-go-service-example](https://github.com/planeodev/bazel-nix-go-service-example).
+Not carried over: `free-disk-space`, `docker-review` and the compose inputs.
+
 ## Provenance note
 
 This is the same reusable workflow already used in production today (e.g. every PR to `vionix-proj/alohomora` produces a preview image, and merges to its default branch produce `:main`/`:main-<sha7>` tags, through this exact pipeline) — this README documents an existing, already-verified workflow under the `products/` convention; it does not change its behavior.
