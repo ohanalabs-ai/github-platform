@@ -70,6 +70,17 @@ on:
         required: false
         type: string
         default: ""
+      sbom-min-app-packages:
+        description: >-
+          The SBOM coverage gate: fail the build when the image's SBOM (Syft, the document that is attested and that
+          docker-image-security.yaml scans) lists fewer APPLICATION packages than this. Application = a
+          language-ecosystem purl (golang, npm, pypi, maven, cargo, gem, nuget, …; actions/oci/sbom.ts APP_PURL_TYPES).
+          OS packages (deb/apk/rpm), Nix store paths and generic binary matches stay in the SBOM and the scan but do not
+          count, so a distroless base cannot hide an invisible binary (e.g. rules_go 0.50.1, whose build info Syft
+          cannot read). 0 turns the gate off.
+        required: false
+        type: string
+        default: "1"
       registry:
         description: Default registry for all builds.
         required: false
@@ -285,12 +296,25 @@ jobs:
           push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
           show-summary: true
 
-      - name: Generate SBOM (PR)
-        if: env.PUSH_ATTESTATIONS == 'true'
+      # Always (not only when attesting): the SBOM coverage gate below needs it, and for private repos it is the
+      # document docker-image-security.yaml would otherwise regenerate.
+      - name: Generate SBOM
+        id: sbom
         uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
         with:
           image: ${{ steps.push.outputs.subject }}
           output-file: sbom-pr.spdx.json
+
+      - name: 🧾 SBOM coverage (the scan must see the image's software)
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SBOM_FILE: sbom-pr.spdx.json
+          MIN_APP_PACKAGES: ${{ inputs.sbom-min-app-packages }}
+          IMAGE: ${{ steps.push.outputs.subject }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/sbom.ts`);
+            await run({ core, exec, github, context });
 
       - name: Attest SBOM (PR)
         if: env.PUSH_ATTESTATIONS == 'true'
@@ -306,20 +330,12 @@ jobs:
         if: env.ATTEST_MODE == 'cosign'
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
-      - name: Generate SBOM for cosign attestation
-        if: env.ATTEST_MODE == 'cosign'
-        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
-        with:
-          image: ${{ steps.push.outputs.subject }}
-          output-file: sbom-pr-cosign.spdx.json
-          upload-artifact: false
-
       - name: 🔏 sign + attest SLSA provenance with cosign (keyless)
         if: env.ATTEST_MODE == 'cosign'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           SUBJECT: ${{ steps.push.outputs.subject }}
-          SBOM_FILE: sbom-pr-cosign.spdx.json
+          SBOM_FILE: sbom-pr.spdx.json
           BUILD_TYPE: https://github.com/ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml
           COSIGN_YES: "true"
         with:
@@ -487,12 +503,25 @@ jobs:
           push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
           show-summary: true
 
+      # Always (not only when attesting): the SBOM coverage gate below needs it, and for private repos it is the
+      # document docker-image-security.yaml would otherwise regenerate.
       - name: Generate SBOM
-        if: env.PUSH_ATTESTATIONS == 'true'
+        id: sbom
         uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
         with:
           image: ${{ steps.push.outputs.subject }}
           output-file: sbom-ref.spdx.json
+
+      - name: 🧾 SBOM coverage (the scan must see the image's software)
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SBOM_FILE: sbom-ref.spdx.json
+          MIN_APP_PACKAGES: ${{ inputs.sbom-min-app-packages }}
+          IMAGE: ${{ steps.push.outputs.subject }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/sbom.ts`);
+            await run({ core, exec, github, context });
 
       - name: Attest SBOM
         if: env.PUSH_ATTESTATIONS == 'true'
@@ -516,20 +545,12 @@ jobs:
         if: env.ATTEST_MODE == 'cosign'
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
-      - name: Generate SBOM for cosign attestation
-        if: env.ATTEST_MODE == 'cosign'
-        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
-        with:
-          image: ${{ steps.push.outputs.subject }}
-          output-file: sbom-ref-cosign.spdx.json
-          upload-artifact: false
-
       - name: 🔏 sign + attest SLSA provenance with cosign (keyless)
         if: env.ATTEST_MODE == 'cosign'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           SUBJECT: ${{ steps.push.outputs.subject }}
-          SBOM_FILE: sbom-ref-cosign.spdx.json
+          SBOM_FILE: sbom-ref.spdx.json
           BUILD_TYPE: https://github.com/ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml
           COSIGN_YES: "true"
         with:
@@ -661,12 +682,25 @@ jobs:
           push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
           show-summary: true
 
+      # Always (not only when attesting): the SBOM coverage gate below needs it, and for private repos it is the
+      # document docker-image-security.yaml would otherwise regenerate.
       - name: Generate SBOM
-        if: env.PUSH_ATTESTATIONS == 'true'
+        id: sbom
         uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
         with:
           image: ${{ steps.push.outputs.subject }}
           output-file: sbom-tag.spdx.json
+
+      - name: 🧾 SBOM coverage (the scan must see the image's software)
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SBOM_FILE: sbom-tag.spdx.json
+          MIN_APP_PACKAGES: ${{ inputs.sbom-min-app-packages }}
+          IMAGE: ${{ steps.push.outputs.subject }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.oci-platform/actions/oci/sbom.ts`);
+            await run({ core, exec, github, context });
 
       - name: Attest SBOM
         if: env.PUSH_ATTESTATIONS == 'true'
@@ -690,20 +724,12 @@ jobs:
         if: env.ATTEST_MODE == 'cosign'
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
-      - name: Generate SBOM for cosign attestation
-        if: env.ATTEST_MODE == 'cosign'
-        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
-        with:
-          image: ${{ steps.push.outputs.subject }}
-          output-file: sbom-tag-cosign.spdx.json
-          upload-artifact: false
-
       - name: 🔏 sign + attest SLSA provenance with cosign (keyless)
         if: env.ATTEST_MODE == 'cosign'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           SUBJECT: ${{ steps.push.outputs.subject }}
-          SBOM_FILE: sbom-tag-cosign.spdx.json
+          SBOM_FILE: sbom-tag.spdx.json
           BUILD_TYPE: https://github.com/ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml
           COSIGN_YES: "true"
         with:

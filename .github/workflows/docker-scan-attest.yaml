@@ -51,6 +51,14 @@ on:
         description: The build's `builder_id` output (shown in the summary).
         type: string
         default: ""
+      signer-workflow:
+        description: >-
+          The builder reusable the provenance must name, passed to docker-image-attest.yaml (it binds the build's
+          identity to it). Default: the Docker builder. For an image built by oci-build-cicd.yaml (Bazel), pass
+          ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml — and the cluster's <org>-approved-build
+          ClusterImagePolicy must accept that builder too (planeodev/planeo-infra clusters/base/hooks/policy/).
+        type: string
+        default: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml
       severity-threshold:
         description: "Scan gate: NONE (report-only, default) | CRITICAL | HIGH | MEDIUM | LOW. A failed gate = no stamp."
         type: string
@@ -138,6 +146,7 @@ jobs:
       image: ${{ inputs.image }}
       mode: provenance
       build-identity: ${{ inputs.build-identity }}
+      signer-workflow: ${{ inputs.signer-workflow }}
       sbom: ${{ inputs.sbom }}
       vault-url: ${{ inputs.vault-url }}
       vault-role: ${{ inputs.vault-role != '' && inputs.vault-role || format('gha-{0}-image-signer', github.repository_owner) }}
