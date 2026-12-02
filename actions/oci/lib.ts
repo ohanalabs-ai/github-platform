@@ -11,8 +11,8 @@
 
 export const BUILDERS = ["bazel", "nix", "bazel-nix"] as const;
 export type Builder = (typeof BUILDERS)[number];
-/** Builders this version implements (ohanalabs-ai/github-platform#82: phase 0 = bazel). */
-export const IMPLEMENTED: readonly Builder[] = ["bazel"];
+/** Builders this version implements (ohanalabs-ai/github-platform#82: phase 0 = bazel, phase 1 = nix). */
+export const IMPLEMENTED: readonly Builder[] = ["bazel", "nix"];
 
 /** null when the builder can run; otherwise the error message the workflow fails with. */
 export function builderProblem(builder: string): string | null {
@@ -22,7 +22,7 @@ export function builderProblem(builder: string): string | null {
   }
   if (!IMPLEMENTED.includes(b as Builder)) {
     return `builder '${b}' is not implemented yet: this version of oci-build-cicd.yaml builds with ${IMPLEMENTED.join(", ")} only ` +
-      `(nix and bazel-nix are later phases of https://github.com/ohanalabs-ai/github-platform/issues/82). Use builder: bazel.`;
+      `(bazel-nix is a later phase of https://github.com/ohanalabs-ai/github-platform/issues/82). Use builder: bazel or nix.`;
   }
   return null;
 }
@@ -113,8 +113,37 @@ export function configPlatform(configJson: string): string {
 }
 
 /** Requested platforms that the built image does not contain, and built ones nobody asked for. */
+/** linux/arm64/v8 is linux/arm64 (v8 is arm64's default variant, OCI image-index spec); everything else as is. */
+export function normalizePlatform(p: string): string {
+  return p.replace(/^([^/]+)\/arm64\/v8$/, "$1/arm64");
+}
+
 export function platformDiff(requested: string[], built: string[]): { missing: string[]; extra: string[] } {
-  return { missing: requested.filter((p) => !built.includes(p)), extra: built.filter((p) => !requested.includes(p)) };
+  const r = requested.map(normalizePlatform);
+  const b = built.map(normalizePlatform);
+  return { missing: requested.filter((p) => !b.includes(normalizePlatform(p))), extra: built.filter((p) => !r.includes(normalizePlatform(p))) };
+}
+
+// ---- Nix: one native build per platform -------------------------------------------------------------------
+
+/** The platforms builder: nix can build (natively, one GitHub-hosted runner each) and the Nix system of each. */
+export const NIX_PLATFORMS: Record<string, { system: string; arch: string }> = {
+  "linux/amd64": { system: "x86_64-linux", arch: "amd64" },
+  "linux/arm64": { system: "aarch64-linux", arch: "arm64" },
+};
+
+/** Requested platforms builder: nix cannot build (no native runner mapping). */
+export function nixUnsupported(platforms: string[]): string[] {
+  return platforms.filter((p) => !NIX_PLATFORMS[p]);
+}
+
+/** The platform of a Docker image archive, from its manifest.json and the config it names. */
+export function archiveConfigName(manifestJson: string): string {
+  const m = JSON.parse(manifestJson) as Array<{ Config?: string }>;
+  if (!Array.isArray(m) || m.length !== 1 || !m[0].Config) {
+    throw new Error(`the image archive's manifest.json lists ${Array.isArray(m) ? m.length : 0} images; expected exactly 1 with a Config`);
+  }
+  return m[0].Config;
 }
 
 // ---- SLSA provenance predicate for the cosign (keyless) mode -----------------------------------------

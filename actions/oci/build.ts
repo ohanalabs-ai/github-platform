@@ -1,7 +1,11 @@
 // 🏗️ oci build — the one step that differs between builders: produce an OCI image layout on disk.
 //   bazel      `bazel build <target>` of an oci_image / oci_image_index (rules_oci); the layout is the
 //              target's output directory (found with `bazel cquery --output=files`).
-//   nix, bazel-nix  refused (later phases of ohanalabs-ai/github-platform#82).
+//   nix        the per-platform Docker image archives the nix-image matrix jobs built (nix.ts) arrive in
+//              NIX_IMAGES_DIR (one <arch>.tar each); this step checks each one's platform and computes the
+//              manifest digest crane will push it under (`crane digest --tarball`). push.ts then pushes them by
+//              digest and writes the index.
+//   bazel-nix  refused (a later phase of ohanalabs-ai/github-platform#82).
 // The repo owns the target (and so its platforms: rules_oci builds them with platform transitions); this
 // step owns nothing about names or tags. It verifies the layout instead: exactly one root manifest, a
 // sha256 digest, and every platform in the `platforms` input present in the image.
@@ -11,11 +15,16 @@
 //
 // env: BUILDER, CONTEXT, TARGET, PLATFORMS (csv, e.g. linux/amd64,linux/arm64), BAZEL_ARGS (extra flags, one
 //      per line), BAZEL_CACHE_ROOT
+//      nix: NIX_IMAGES_DIR
 // outputs: layout (absolute path), digest, media-type, platforms (csv, as built)
-import { existsSync, readFileSync, statSync } from "node:fs";
+//          nix: images (JSON [{archive, platform, digest}]), platforms; digest is the index's, known after push
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { INDEX_TYPES, builderProblem, configPlatform, indexPlatforms, layoutRoot, parsePlatforms, platformDiff } from "./lib.ts";
+import { archivePlatform } from "./nix.ts";
 import type { Ctx } from "./types.ts";
+
+export interface NixImage { archive: string; platform: string; digest: string }
 
 export function bazelFlags(cacheRoot: string, hasLock: boolean, extra: string): string[] {
   return [
@@ -50,6 +59,10 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
   try {
     const problem = builderProblem(builder);
     if (problem) throw new Error(problem);
+    if (builder === "nix") {
+      await nixImages(core, exec, md);
+      return;
+    }
     const context = resolve(process.env.CONTEXT || ".");
     if (!existsSync(join(context, "MODULE.bazel"))) {
       throw new Error(`no MODULE.bazel in ${context}: the context input must be the Bazel module root (the directory with MODULE.bazel and .bazelversion)`);
@@ -100,4 +113,29 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
   } finally {
     await core.summary.addRaw(md.join("\n"), true).write();
   }
+}
+
+async function nixImages(core: Ctx["core"], exec: Ctx["exec"], md: string[]): Promise<void> {
+  const dir = process.env.NIX_IMAGES_DIR || "";
+  const tars = existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".tar")).sort() : [];
+  if (!tars.length) throw new Error(`no image archives in ${dir || "(NIX_IMAGES_DIR unset)"}: did the nix-image jobs run and upload them?`);
+  const images: NixImage[] = [];
+  for (const t of tars) {
+    const archive = join(dir, t);
+    const platform = archivePlatform(archive);
+    const digest = (await exec.getExecOutput("crane", ["digest", "--tarball", archive], { silent: true })).stdout.trim();
+    if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new Error(`crane digest --tarball ${t} printed '${digest}'`);
+    images.push({ archive, platform, digest });
+  }
+  const built = images.map((i) => i.platform);
+  if (new Set(built).size !== built.length) throw new Error(`two archives for the same platform: ${built.join(", ")}`);
+  const requested = parsePlatforms(process.env.PLATFORMS || "");
+  const { missing, extra } = platformDiff(requested, built);
+  md.push("| Platform | Archive | Manifest digest |", "|---|---|---|",
+    ...images.map((i) => `| \`${i.platform}\` | \`${i.archive.split("/").pop()}\` | \`${i.digest}\` |`), "");
+  if (missing.length) throw new Error(`no nix image for ${missing.join(", ")} (built: ${built.join(", ")})`);
+  if (extra.length) core.warning(`nix images for ${extra.join(", ")} were built but are not in the platforms input`);
+  core.setOutput("images", JSON.stringify(images));
+  core.setOutput("platforms", built.join(","));
+  core.setOutput("media-type", "application/vnd.oci.image.index.v1+json");
 }

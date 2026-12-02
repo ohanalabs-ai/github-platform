@@ -1,5 +1,6 @@
 // 🔧 oci tools — installs the pinned build/push toolchain of oci-build-cicd.yaml on the runner:
-//   bazelisk (launches the Bazel version the repo's .bazelversion names) and crane (pushes the OCI layout).
+//   crane (pushes the image, every builder) and, for builder: bazel, bazelisk (launches the Bazel version the
+//   repo's .bazelversion names). builder: nix gets Nix from the pinned installer step in the nix-image job.
 // Every download is pinned by version AND SHA-256 (the tables below), retried, and fails at the fetch with
 // an ::error — never three steps later at a missing binary (github-actions-cicd skill, toolchain lessons).
 // Bazel itself is downloaded by bazelisk; BAZELISK_VERIFY_SHA256 makes bazelisk check it against the
@@ -110,47 +111,47 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
     mkdirSync(bin, { recursive: true });
     mkdirSync(cacheRoot, { recursive: true });
 
-    // bazelisk, installed as both `bazelisk` and `bazel`
-    const bz = await fetchPinned(BAZELISK.url(arch), BAZELISK.sha256[arch]);
-    for (const n of ["bazelisk", "bazel"]) {
-      writeFileSync(join(bin, n), bz);
-      chmodSync(join(bin, n), 0o755);
-    }
-
-    // crane, from the go-containerregistry release tarball
+    // crane, from the go-containerregistry release tarball (every builder pushes with it)
     const tgz = join(process.env.RUNNER_TEMP || "/tmp", "go-containerregistry.tar.gz");
     writeFileSync(tgz, await fetchPinned(CRANE.url(arch), CRANE.sha256[arch]));
     await exec.exec("tar", ["-xzf", tgz, "-C", bin, "crane"]);
     core.addPath(bin);
-
-    // the Bazel version, and the checksum bazelisk must verify it against
-    const vfile = join(context, ".bazelversion");
-    const { version, source } = bazelVersionFrom(existsSync(vfile) ? readFileSync(vfile, "utf8") : null);
-    if (source !== ".bazelversion") core.warning(`no ${vfile}: building with Bazel ${version}. Commit a .bazelversion to pin it.`);
-    let bazelSha = BAZEL_SHA256[version]?.[arch] || "";
-    let shaSource = "pinned in actions/oci/tools.ts";
-    if (!bazelSha) {
-      const asset = `bazel-${version}-linux-${arch === "amd64" ? "x86_64" : "arm64"}`;
-      const txt = (await fetchWithRetry(`https://github.com/bazelbuild/bazel/releases/download/${version}/${asset}.sha256`)).toString("utf8");
-      bazelSha = (txt.trim().split(/\s+/)[0] || "").toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(bazelSha)) throw new Error(`no usable checksum published for ${asset}`);
-      shaSource = "published with the Bazel release (not pinned here: add it to BAZEL_SHA256)";
-      core.warning(`Bazel ${version} is not in the pinned checksum table; verifying it against the checksum published with the release.`);
-    }
-    core.exportVariable("USE_BAZEL_VERSION", version);
-    core.exportVariable("BAZELISK_VERIFY_SHA256", bazelSha);
-    core.exportVariable("BAZELISK_HOME", join(cacheRoot, "bazelisk"));
-
-    const bv = await exec.getExecOutput("bazel", ["--version"], { cwd: context, silent: true });
     const cv = await exec.getExecOutput("crane", ["version"], { silent: true });
-    core.setOutput("bazel-version", version);
-    core.setOutput("bazelisk-version", BAZELISK.version);
     core.setOutput("crane-version", CRANE.version);
-    core.setOutput("bazel-cache-root", cacheRoot);
-    md.push("| Tool | Version | Integrity |", "|---|---|---|",
-      `| bazelisk | \`${BAZELISK.version}\` (linux-${arch}) | sha256 \`${BAZELISK.sha256[arch].slice(0, 12)}…\` pinned |`,
-      `| bazel | \`${bv.stdout.trim()}\` (from ${source}) | sha256 \`${bazelSha.slice(0, 12)}…\` ${shaSource}, checked by bazelisk |`,
-      `| crane | \`${cv.stdout.trim()}\` (linux-${arch}) | sha256 \`${CRANE.sha256[arch].slice(0, 12)}…\` pinned |`, "");
+    const rows = [`| crane | \`${cv.stdout.trim()}\` (linux-${arch}) | sha256 \`${CRANE.sha256[arch].slice(0, 12)}…\` pinned |`];
+
+    if (process.env.BUILDER === "bazel") {
+      // bazelisk, installed as both `bazelisk` and `bazel`
+      const bz = await fetchPinned(BAZELISK.url(arch), BAZELISK.sha256[arch]);
+      for (const n of ["bazelisk", "bazel"]) {
+        writeFileSync(join(bin, n), bz);
+        chmodSync(join(bin, n), 0o755);
+      }
+      // the Bazel version, and the checksum bazelisk must verify it against
+      const vfile = join(context, ".bazelversion");
+      const { version, source } = bazelVersionFrom(existsSync(vfile) ? readFileSync(vfile, "utf8") : null);
+      if (source !== ".bazelversion") core.warning(`no ${vfile}: building with Bazel ${version}. Commit a .bazelversion to pin it.`);
+      let bazelSha = BAZEL_SHA256[version]?.[arch] || "";
+      let shaSource = "pinned in actions/oci/tools.ts";
+      if (!bazelSha) {
+        const asset = `bazel-${version}-linux-${arch === "amd64" ? "x86_64" : "arm64"}`;
+        const txt = (await fetchWithRetry(`https://github.com/bazelbuild/bazel/releases/download/${version}/${asset}.sha256`)).toString("utf8");
+        bazelSha = (txt.trim().split(/\s+/)[0] || "").toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(bazelSha)) throw new Error(`no usable checksum published for ${asset}`);
+        shaSource = "published with the Bazel release (not pinned here: add it to BAZEL_SHA256)";
+        core.warning(`Bazel ${version} is not in the pinned checksum table; verifying it against the checksum published with the release.`);
+      }
+      core.exportVariable("USE_BAZEL_VERSION", version);
+      core.exportVariable("BAZELISK_VERIFY_SHA256", bazelSha);
+      core.exportVariable("BAZELISK_HOME", join(cacheRoot, "bazelisk"));
+      const bv = await exec.getExecOutput("bazel", ["--version"], { cwd: context, silent: true });
+      core.setOutput("bazel-version", version);
+      core.setOutput("bazelisk-version", BAZELISK.version);
+      core.setOutput("bazel-cache-root", cacheRoot);
+      rows.unshift(`| bazelisk | \`${BAZELISK.version}\` (linux-${arch}) | sha256 \`${BAZELISK.sha256[arch].slice(0, 12)}…\` pinned |`,
+        `| bazel | \`${bv.stdout.trim()}\` (from ${source}) | sha256 \`${bazelSha.slice(0, 12)}…\` ${shaSource}, checked by bazelisk |`);
+    }
+    md.push("| Tool | Version | Integrity |", "|---|---|---|", ...rows, "");
   } catch (e) {
     md.push(`❌ ${(e as Error).message}`, "");
     core.setFailed((e as Error).message);
