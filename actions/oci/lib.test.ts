@@ -13,11 +13,10 @@ import { missingInputs, pickBuild } from "./slsa.ts";
 
 const D = "sha256:" + "a".repeat(64);
 
-test("builder: bazel and nix run; bazel-nix is refused with a clear message; unknown is rejected", () => {
+test("builder: bazel, nix and bazel-nix run; unknown is rejected", () => {
   assert.equal(builderProblem("bazel"), null);
   assert.equal(builderProblem("nix"), null);
-  assert.match(builderProblem("bazel-nix") || "", /not implemented yet.*Use builder: bazel or nix/);
-  assert.match(builderProblem("bazel-nix") || "", /not implemented yet/);
+  assert.equal(builderProblem("bazel-nix"), null);
   assert.match(builderProblem("docker") || "", /not one of bazel \| nix \| bazel-nix/);
   assert.match(builderProblem("") || "", /not one of/);
 });
