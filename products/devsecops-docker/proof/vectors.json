@@ -1,6 +1,6 @@
 {
   "about": "Golden vectors for the platform's layer writer (packaging strategy (i), products/devsecops-docker/DESIGN-bazel-build-coverage.md). The TypeScript writer in actions/oci/ must produce tar_sha256 byte for byte for every vector. oci_layer.py (next to this file) is the reference implementation and is never run in CI.",
-  "generator": "python3 -I oci_layer.py --vectors (synthetic); recorded = the example repo's proofs, re-run with this oci_layer.py",
+  "generator": "python3 -I oci_layer.py --vectors (synthetic); recorded = the example repo's proofs (feat/bazel-shapes-examples d1cf3a1), run with the oci_layer.py of `tool`",
   "python": "3.14.7 (tarfile PAX_FORMAT)",
   "args_format": "DEST=SRC[:MODE], paths relative to the fixture root",
   "synthetic": [
@@ -401,7 +401,8 @@
           "size": 5779618
         }
       ],
-      "tar_sha256": "1a52c1e45b3d46e6ed27e96fec7bbf10ef6e14839a021a4c56b1a8f04bd4a09a"
+      "tar_sha256": "1a52c1e45b3d46e6ed27e96fec7bbf10ef6e14839a021a4c56b1a8f04bd4a09a",
+      "platform": "linux/amd64"
     },
     {
       "name": "go-binary-arm64",
@@ -417,7 +418,8 @@
           "size": 5374114
         }
       ],
-      "tar_sha256": "b32ea6d39e59eb887d99d9dd7cc127069c17432787a9247fd5e6c7fb99728ad0"
+      "tar_sha256": "b32ea6d39e59eb887d99d9dd7cc127069c17432787a9247fd5e6c7fb99728ad0",
+      "platform": "linux/arm64"
     },
     {
       "name": "java-deploy-jar",
@@ -449,7 +451,91 @@
           "size": 5779618
         }
       ],
-      "tar_sha256": "f40ba44ca70329b4eac880b56e31c8efa4d35ae08dc7b4e1e0716722a6fa2f6f"
+      "tar_sha256": "f40ba44ca70329b4eac880b56e31c8efa4d35ae08dc7b4e1e0716722a6fa2f6f",
+      "platform": "linux/amd64"
+    },
+    {
+      "name": "py-runfiles-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-py-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_python 2.5.2, hermetic CPython 3.13)",
+      "args": [
+        "/app/server=<exe>:0755",
+        "/app/server.runfiles=<exe>.runfiles"
+      ],
+      "inputs": [
+        {
+          "src": "<exe>",
+          "sha256": "0f451f1fd9903bdd8882b55ad84475387a74735aad6ba406331a798c85df6e87",
+          "size": 36602
+        },
+        {
+          "src": "<exe>.runfiles/",
+          "note": "runfiles tree: top-level MANIFEST (1669 lines, 1655 with absolute output-base paths) skipped; exactly 1 kept symlink (_main/_server.venv/bin/python3 -> ../../../rules_python++python+python_3_13_x86_64-unknown-linux-gnu/bin/python3). The same tar_sha256 came from a second checkout at another path with another output base; the rev. 1 writer, which packed MANIFEST, gave 79be33dd\u2026 and 4a763790\u2026 for the two checkouts."
+        }
+      ],
+      "tar_sha256": "3618dcd4b6646015249eee4d9d1e3841a61eeeafa8538f818fe0dfa204634628",
+      "platform": "linux/amd64"
+    },
+    {
+      "name": "cc-binary-arm64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-cc-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_arm64 (Bazel 9.3.3, rules_cc 0.2.29, hermetic_cc_toolchain 4.3.0)",
+      "args": [
+        "/usr/local/bin/server=<exe>:0755"
+      ],
+      "inputs": [
+        {
+          "src": "<exe>",
+          "sha256": "6997e70efa9ed702a7cad5319815f0ff07760288f3e88adaf0228060cd08083e",
+          "size": 243504
+        }
+      ],
+      "tar_sha256": "4084d185ea2d92d33f0e38fd91289900e6907df1f8eb939d782c552db808b36a",
+      "platform": "linux/arm64"
+    },
+    {
+      "name": "rust-binary-amd64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-rust-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_rust 0.75.0, Rust 1.97.1, zig linker)",
+      "args": [
+        "/usr/local/bin/server=<exe>:0755"
+      ],
+      "inputs": [
+        {
+          "src": "<exe>",
+          "sha256": "99bc4cb777e2cc7db2f11f2cc0d78da2fe96b418185269619adb5bf73a22351f",
+          "size": 4567328
+        }
+      ],
+      "tar_sha256": "06eafc06ac3f9dcef5c5509fc582f5351de2a26fc2f0032d32deabeeeaab3c90",
+      "platform": "linux/amd64"
+    },
+    {
+      "name": "node-runfiles-arm64",
+      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-node-binary-only",
+      "bazel": "bazel build //:server --platforms=//:linux_arm64 (Bazel 9.3.3, aspect_rules_js 3.6.1, Node.js 24.23.0, hermetic launcher)",
+      "args": [
+        "/app/server=<exe>:0755",
+        "/app/server.runfiles=<exe>.runfiles"
+      ],
+      "inputs": [
+        {
+          "src": "<exe>",
+          "sha256": "96b33b12dc71944c1ad336206108e320aba33da29fe3f86e8248172755181f6e",
+          "size": 18080,
+          "note": "the hermetic_launcher stub, a static ELF aarch64"
+        },
+        {
+          "src": "<exe>.runfiles/",
+          "note": "includes the Linux node binary; top-level MANIFEST skipped"
+        }
+      ],
+      "tar_sha256": "30906d94815e0cedff11937cff749ce2ce5057e2929cdfdd44a522d1e7a7d47c",
+      "platform": "linux/arm64"
     }
-  ]
+  ],
+  "tool": {
+    "commit": "120d34569fa1759b90c02563e1afcdd23e740cca",
+    "sha256": "0c3e88f2bbea2d93690d7aaf8969523a4dac64e86e6cf0e44c94e37667caf102"
+  }
 }
