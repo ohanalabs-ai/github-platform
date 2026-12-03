@@ -2,9 +2,9 @@ import { test } from "node:test";
 import { lastLine } from "./checks.ts";
 import assert from "node:assert/strict";
 import { validate } from "./schema.ts";
-import { flowSeq, readManifest, stripComment } from "./manifest.ts";
+import { flowSeq, parseBytes, readManifest, stripComment } from "./manifest.ts";
 import {
-  checkAlpine, checkBasePinned, checkEntrypoint, checkLabel, checkManifest, checkMissingEnv, checkNonRoot, checkRun,
+  checkAlpine, checkBasePinned, checkEntrypoint, checkLabel, checkManifest, checkMemory, checkMissingEnv, checkNonRoot, checkRun,
   checkServe, finalBase, listening, modeOf, renderTable, tarFirstFile, verdict,
 } from "./checks.ts";
 import { digestOf, parseEnvLines, platformChild, repoOf, runGate } from "./gate.ts";
@@ -58,6 +58,24 @@ test("manifest: flow seq with comment, grpc inline map, block form, timeout", ()
   const e = readManifest("name: j\nenv:\n  required: [REPO_NODE_ID]\n  set: { BUILD_DECISION_FILE: /in/decision.json }   # c\n  optional: [X]\n");
   assert.deepEqual(e.envSet, ["BUILD_DECISION_FILE=/in/decision.json"]);
   assert.deepEqual(readManifest("name: k\n").envSet, []);
+});
+
+test("manifest: resources.memory (flow map, block form, units) and the memory check", () => {
+  assert.equal(readManifest("name: a\nresources: { cpu: 100m, memory: 128Mi, ephemeral: 16Mi }   # c\n").memoryBytes, 134217728);
+  assert.equal(readManifest('name: a\nresources: { cpu: "1", memory: 1Gi }\n').memoryBytes, 1073741824);
+  assert.equal(readManifest("name: a\nresources:\n  cpu: 250m\n  memory: 384Mi\n").memoryBytes, 384 * 1024 * 1024);
+  assert.equal(readManifest("name: a\n").memoryBytes, null);
+  assert.equal(parseBytes("512M"), 512e6);
+  assert.equal(parseBytes('"134217728"'), 134217728);
+  assert.equal(parseBytes("lots"), null);
+  const ok = { code: 0, stdout: Buffer.alloc(0), stderr: "", timedOut: false };
+  assert.equal(checkMemory(null, [ok]).status, "n/a");
+  assert.equal(checkMemory(134217728, [ok, ok, { ...ok, code: 2 }]).status, "pass");
+  assert.match(checkMemory(134217728, [ok]).detail, /under 128Mi/);
+  const oom = checkMemory(134217728, [ok, { ...ok, code: 137 }]);
+  assert.equal(oom.status, "fail");
+  assert.match(oom.detail, /1 of 2 contract runs OOM-killed .* 128Mi/);
+  assert.equal(checkMemory(134217728, [{ ...ok, code: 137, timedOut: true }]).status, "pass"); // a timeout is `run`'s failure
 });
 
 test("tar: first regular file of a docker cp stream", () => {
@@ -160,7 +178,8 @@ test("enforcement list and verdict", () => {
 });
 
 test("runGate end to end with a fake docker (cli profile, all pass)", async () => {
-  const manifest = Buffer.from('contract: engram-analyzer/v1\nname: npm-default\nversion: 1.0.0\nentrypoint: ["/usr/local/bin/analyzer"]\n');
+  const manifest = Buffer.from('contract: engram-analyzer/v1\nname: npm-default\nversion: 1.0.0\nentrypoint: ["/usr/local/bin/analyzer"]\nresources: { cpu: 100m, memory: 128Mi }\n');
+  const runArgs: string[][] = [];
   const { createHash } = await import("node:crypto");
   const sha = createHash("sha256").update(manifest).digest("hex");
   const tarOf = (b: Buffer) => {
@@ -177,7 +196,7 @@ test("runGate end to end with a fake docker (cli profile, all pass)", async () =
     if (args[0] === "image") return r(0, Buffer.from(JSON.stringify([{ Id: "sha256:img", Os: "linux", Architecture: "amd64", RepoDigests: ["x@sha256:1"], Config: { User: "65532:65532", Entrypoint: ["/usr/local/bin/analyzer"], Labels: { "dev.rekorda.engram.analyzer.manifest-digest": `sha256:${sha}` } } }])));
     if (args[0] === "cp") return r(0, tarOf(args[2].endsWith("os-release") ? Buffer.from("ID=alpine\nVERSION_ID=3.22.2\n") : manifest));
     if (args[0] === "run" && args.includes("/bin/sh")) return r(0);
-    if (args[0] === "run") return args.some((a) => a.startsWith("REPO_NODE_ID=")) ? r(0, out) : r(2);
+    if (args[0] === "run") { runArgs.push(args); return args.some((a) => a.startsWith("REPO_NODE_ID=")) ? r(0, out) : r(2); }
     return r(0);
   };
   const { writeFileSync, mkdtempSync } = await import("node:fs");
@@ -189,4 +208,7 @@ test("runGate end to end with a fake docker (cli profile, all pass)", async () =
   assert.equal(rep.ok, true, JSON.stringify(rep.checks.filter((x) => x.status === "fail")));
   assert.equal(rep.analyzer, "npm-default");
   assert.match(renderTable([rep]), /\| `npm-default` \| cli \| enforce \|/);
+  assert.equal(rep.checks.find((x) => x.id === "memory")?.status, "pass");
+  assert.equal(runArgs.length, 3);
+  for (const a of runArgs) assert.deepEqual(a.slice(a.indexOf("--memory"), a.indexOf("--memory") + 4), ["--memory", "134217728", "--memory-swap", "134217728"]);
 });

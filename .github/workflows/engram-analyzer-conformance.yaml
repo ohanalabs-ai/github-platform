@@ -9,6 +9,7 @@
 #   cli     docker run --network none --read-only --cap-drop ALL --user 65532:65532 -v <fixture>:/repo:ro
 #           -e REPO_NODE_ID -e REPO_SHA → exactly one schema-valid sub-graph on stdout, metadata.analyzer = manifest
 #           name, exit 0|1 · the same with the tree at another path (REPO_ROOT) and cwd / · no REPO_NODE_ID → exit 2
+#           · every run capped at the manifest's resources.memory (--memory = --memory-swap): an OOM kill fails `memory`
 #   grpc    (manifest `interface: grpc` = registry `service: true`) the static checks, then the service starts in the
 #           same sandbox and listens on `grpc.port` (contract §2: every row except stdout/exit codes)
 #

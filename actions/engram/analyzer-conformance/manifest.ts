@@ -14,6 +14,8 @@ export interface ManifestInfo {
   timeoutSeconds: number | null;
   /** `env.set`: static KEY=VALUE pairs the runner sets (contract §2). */
   envSet: string[];
+  /** `resources.memory` in bytes (the sandbox's memory ceiling); null when not declared. */
+  memoryBytes: number | null;
 }
 
 /** `{ A: x, B: "y" }` → ["A=x", "B=y"]; [] when not a one-line flow map. */
@@ -69,6 +71,18 @@ export function parseSeconds(s: string): number | null {
   return m[2] === "h" ? n * 3600 : m[2] === "m" ? n * 60 : n;
 }
 
+const UNIT: Record<string, number> = {
+  "": 1, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4,
+};
+
+/** A Kubernetes memory quantity ("128Mi", "1Gi", "512M", "134217728") → bytes; null when not one. */
+export function parseBytes(s: string): number | null {
+  const m = /^(\d+(?:\.\d+)?)\s*(Ki|Mi|Gi|Ti|k|M|G|T)?$/.exec(unquote(s));
+  if (!m) return null;
+  const n = Math.round(Number(m[1]) * UNIT[m[2] || ""]);
+  return n > 0 ? n : null;
+}
+
 export function readManifest(text: string): ManifestInfo {
   const top = new Map<string, string>();
   const lines = text.split(/\r?\n/);
@@ -107,8 +121,12 @@ export function readManifest(text: string): ManifestInfo {
       return `${l.slice(0, j)}=${unquote(l.slice(j + 1))}`;
     });
   }
+  // `resources: { cpu: 100m, memory: 128Mi }` or the block form (`resources:` then `  memory: 128Mi`).
+  const res = top.get("resources") ? flowMap(top.get("resources") || "") : (blocks.get("resources") || []).map((l) => l.replace(/:\s*/, "="));
+  const mem = res.find((kv) => kv.startsWith("memory="));
   return {
     envSet,
+    memoryBytes: mem ? parseBytes(mem.slice("memory=".length)) : null,
     contract: unquote(top.get("contract") || ""),
     name: unquote(top.get("name") || ""),
     version: unquote(top.get("version") || ""),
