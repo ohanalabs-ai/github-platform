@@ -11,7 +11,7 @@ is informative. This file exists so that:
      the "synthetic" and "interp" sections of vectors.json in place and keeps everything else (recorded vectors,
      the tool pin);
   2. the example repos' README proofs run on a laptop. They fetch this file at a pinned commit, so a customer
-     repo never carries packaging code (planeodev/bazel-nix-go-service-example).
+     repo never carries packaging code (ohanalabs-ai/bazel-nix-go-service-example).
 Python standard library only. The vectors were generated with Python 3.14.7 (tarfile PAX_FORMAT).
 
 The byte format (DESIGN §7.5):

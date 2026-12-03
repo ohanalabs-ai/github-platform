@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appPackages, eolGo, goMinor, goStdlib, purlType, sbomPackages, supportedMinors } from "./sbom.ts";
 
-// planeodev/bazel-nix-go-service-example bazel image built with rules_go 0.50.1: only the image root.
+// ohanalabs-ai/bazel-nix-go-service-example bazel image built with rules_go 0.50.1: only the image root.
 const BLIND = JSON.stringify({ packages: [{ SPDXID: "SPDXRef-DocumentRoot-Image-ghcr.io-planeodev-x", name: "ghcr.io/planeodev/x", versionInfo: "sha256:e85a" }] });
 // the rules_go 0.50.1 binary COPY'd onto gcr.io/distroless/static-debian12:nonroot: Syft finds only the base's debs.
 const deb = (n: string, v: string) => ({ SPDXID: `SPDXRef-Package-deb-${n}`, name: n, versionInfo: v,

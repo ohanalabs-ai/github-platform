@@ -1,6 +1,6 @@
 {
   "about": "Golden vectors for the layer writer (actions/oci/layer.ts + elf.ts) and the config writer (actions/oci/config.ts) of DESIGN-bazel-build-coverage.md \u00a77 and \u00a75. THE VECTORS ARE THE CONTRACT: the TypeScript port must reproduce every synthetic tar_sha256, error_prefix, interp result and config blob_sha256 byte for byte (layer.test.ts / elf.test.ts / config.test.ts build the fixtures from this file). The recorded vectors are integration checks against real Bazel outputs: they run in the example repo's CI (DESIGN \u00a713 step 3). oci_layer.py and oci_config.py are the references and never run in CI.",
-  "generator": "synthetic + interp: `python3 -I oci_layer.py --write-vectors vectors.json`; config: `python3 -I oci_config.py --write-vectors vectors.json` (each replaces only its own section). recorded: the example repo's proofs (planeodev/bazel-nix-go-service-example feat/bazel-shapes-examples), recomputed with this commit's oci_layer.py: all 8 tar_sha256 unchanged.",
+  "generator": "synthetic + interp: `python3 -I oci_layer.py --write-vectors vectors.json`; config: `python3 -I oci_config.py --write-vectors vectors.json` (each replaces only its own section). recorded: the example repo's proofs (ohanalabs-ai/bazel-nix-go-service-example feat/bazel-shapes-examples), recomputed with this commit's oci_layer.py: all 8 tar_sha256 unchanged.",
   "python": "3.14.7 (tarfile PAX_FORMAT); the vectors, not the Python version, are the contract",
   "args_format": "DEST=SRC[:MODE], paths relative to the fixture root",
   "synthetic": [
@@ -624,7 +624,7 @@
   "recorded": [
     {
       "name": "go-binary-amd64",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-go-binary-only",
+      "example": "https://github.com/ohanalabs-ai/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-go-binary-only",
       "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_go 0.65.0, Go 1.26.11)",
       "args": [
         "/usr/local/bin/server=bin-amd64:0755"
@@ -641,7 +641,7 @@
     },
     {
       "name": "go-binary-arm64",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-go-binary-only",
+      "example": "https://github.com/ohanalabs-ai/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-go-binary-only",
       "bazel": "bazel build //:server --platforms=//:linux_arm64",
       "args": [
         "/usr/local/bin/server=bin-arm64:0755"
@@ -658,7 +658,7 @@
     },
     {
       "name": "java-deploy-jar",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-java-binary-only",
+      "example": "https://github.com/ohanalabs-ai/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-java-binary-only",
       "bazel": "bazel build //:server_deploy.jar (Bazel 9.3.3, rules_java 9.9.0, remotejdk_21)",
       "args": [
         "/app/server_deploy.jar=server_deploy.jar:0644"
@@ -674,7 +674,7 @@
     },
     {
       "name": "workspace-legacy-go-amd64",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-workspace-legacy",
+      "example": "https://github.com/ohanalabs-ai/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-workspace-legacy",
       "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 7.7.3, WORKSPACE, rules_go 0.65.0)",
       "args": [
         "/usr/local/bin/server=bin-amd64:0755"
@@ -691,7 +691,7 @@
     },
     {
       "name": "py-runfiles-amd64",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-py-binary-only",
+      "example": "https://github.com/ohanalabs-ai/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-py-binary-only",
       "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_python 2.5.2, hermetic CPython 3.13)",
       "args": [
         "/app/server=<exe>:0755",
@@ -713,7 +713,7 @@
     },
     {
       "name": "cc-binary-arm64",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-cc-binary-only",
+      "example": "https://github.com/ohanalabs-ai/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-cc-binary-only",
       "bazel": "bazel build //:server --platforms=//:linux_arm64 (Bazel 9.3.3, rules_cc 0.2.29, hermetic_cc_toolchain 4.3.0)",
       "args": [
         "/usr/local/bin/server=<exe>:0755"
@@ -730,7 +730,7 @@
     },
     {
       "name": "rust-binary-amd64",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-rust-binary-only",
+      "example": "https://github.com/ohanalabs-ai/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-rust-binary-only",
       "bazel": "bazel build //:server --platforms=//:linux_amd64 (Bazel 9.3.3, rules_rust 0.75.0, Rust 1.97.1, zig linker)",
       "args": [
         "/usr/local/bin/server=<exe>:0755"
@@ -747,7 +747,7 @@
     },
     {
       "name": "node-runfiles-arm64",
-      "example": "https://github.com/planeodev/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-node-binary-only",
+      "example": "https://github.com/ohanalabs-ai/bazel-nix-go-service-example/tree/feat/bazel-shapes-examples/bazel-node-binary-only",
       "bazel": "bazel build //:server --platforms=//:linux_arm64 (Bazel 9.3.3, aspect_rules_js 3.6.1, Node.js 24.23.0, hermetic launcher)",
       "args": [
         "/app/server=<exe>:0755",
