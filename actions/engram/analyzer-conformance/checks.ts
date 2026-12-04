@@ -10,7 +10,7 @@ export const RUN_UID = "65532:65532";
 
 /** The check ids, in the order of the report columns. */
 export const CHECK_IDS = [
-  "alpine", "base-pinned", "non-root", "entrypoint", "manifest", "label", "busybox", "run", "relocated", "missing-env",
+  "alpine", "base-pinned", "non-root", "entrypoint", "manifest", "label", "busybox", "run", "relocated", "missing-env", "memory",
 ] as const;
 
 export const CHECK_TITLES: Record<string, string> = {
@@ -24,6 +24,7 @@ export const CHECK_TITLES: Record<string, string> = {
   "run": "contract run at /repo: one schema-valid document, exit 0|1",
   "relocated": "relocated run (REPO_ROOT elsewhere, cwd /)",
   "missing-env": "no REPO_NODE_ID → exit 2",
+  "memory": "contract runs under the manifest's resources.memory (--memory, no swap): not OOM-killed",
   "serve": "grpc: starts and listens on the manifest grpc.port",
 };
 
@@ -171,6 +172,24 @@ export function checkMissingEnv(r: RunFacts): Check {
   return r.code === 2 ? c("missing-env", "pass", "exit 2") : c("missing-env", "fail", `exit ${r.code} (want 2)`);
 }
 
+/** "134217728" → "128Mi" (exact binary units only, else bytes). */
+export function fmtBytes(n: number): string {
+  for (const [u, f] of [["Gi", 1024 ** 3], ["Mi", 1024 ** 2], ["Ki", 1024]] as const) if (n % f === 0) return `${n / f}${u}`;
+  return `${n} bytes`;
+}
+
+/**
+ * The contract runs ran with `--memory <limit> --memory-swap <limit>` (the manifest's resources.memory, which the
+ * Substrate per-image template also uses). A run killed by SIGKILL (exit 137) that did not time out was OOM-killed:
+ * the analyzer does not fit the ceiling it declares. No declared memory → n/a (the runner's default applies).
+ */
+export function checkMemory(limit: number | null, runs: RunFacts[]): Check {
+  if (limit === null) return c("memory", "n/a", "the manifest declares no resources.memory");
+  const oom = runs.filter((r) => r.code === 137 && !r.timedOut).length;
+  if (oom) return c("memory", "fail", `${oom} of ${runs.length} contract runs OOM-killed (exit 137) under the declared ${fmtBytes(limit)}`);
+  return c("memory", "pass", `${runs.length} contract runs under ${fmtBytes(limit)} (no swap)`);
+}
+
 /** Is a TCP socket LISTENing on `port` in /proc/net/tcp{,6} content? */
 export function listening(procNetTcp: string, port: number): boolean {
   const hex = port.toString(16).toUpperCase().padStart(4, "0");
@@ -195,7 +214,7 @@ const ICON: Record<Status, string> = { pass: "✅", fail: "❌", "n/a": "➖" };
 
 /** One row per analyzer, one column per check (the cli columns; a grpc analyzer shows `serve` under `run`). */
 export function renderTable(reports: Report[]): string {
-  const cols = ["alpine", "base-pinned", "non-root", "entrypoint", "manifest", "label", "busybox", "run", "relocated", "missing-env"];
+  const cols = ["alpine", "base-pinned", "non-root", "entrypoint", "manifest", "label", "busybox", "run", "relocated", "missing-env", "memory"];
   const head = `| analyzer | profile | mode | ${cols.join(" | ")} | verdict |`;
   const sep = `|${"---|".repeat(cols.length + 4)}`;
   const rows = reports.map((r) => {

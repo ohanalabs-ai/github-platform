@@ -8,6 +8,7 @@
 //             label dev.rekorda.engram.analyzer.manifest-digest = its sha256; busybox mkdir/tar/chmod work as
 //             uid 65532 on a read-only root (the Substrate runner stages the snapshot with them)
 //   cli     — `docker run --network none --read-only --cap-drop ALL --user 65532:65532 -v <fixture>:/repo:ro …`
+//             (plus `--memory <resources.memory> --memory-swap <same>` when the manifest declares it: an OOM kill fails `memory`)
 //             → exactly one schema-valid sub-graph on stdout, metadata.analyzer = manifest name, exit 0|1; the same
 //             with the tree elsewhere (REPO_ROOT) and cwd /; without REPO_NODE_ID → exit 2
 //   grpc    — (manifest `interface: grpc`, registry `service: true`; contract §2 "every row except stdout/exit
@@ -23,7 +24,7 @@ import { readManifest } from "./manifest.ts";
 import type { ManifestInfo } from "./manifest.ts";
 import {
   LABEL_MANIFEST_DIGEST, MANIFEST_PATH, RUN_UID, c, checkAlpine, checkBasePinned, checkBusybox, checkEntrypoint,
-  checkLabel, checkManifest, checkMissingEnv, checkNonRoot, checkRun, checkServe, listening, modeOf, renderDetail,
+  checkLabel, checkManifest, checkMemory, checkMissingEnv, checkNonRoot, checkRun, checkServe, listening, modeOf, renderDetail,
   renderTable, tarFirstFile, verdict,
 } from "./checks.ts";
 
@@ -178,10 +179,15 @@ export async function runGate(o: GateOptions, docker: Docker): Promise<Report> {
   const engramEnv = ["-e", "ENGRAM_CONTRACT=engram-analyzer/v1", "-e", `ENGRAM_ANALYZER=${analyzer}@${info?.version || "0"}`,
     ...[...(info?.envSet || []), ...(o.env || [])].flatMap((kv) => ["-e", kv]), ...(o.inputsDir ? ["-v", `${resolve(o.inputsDir)}:/in:ro`] : [])];
 
+  // The manifest's resources.memory is the ceiling of every contract run and of the grpc service (swap = the same
+  // value: no swap), so an analyzer that does not fit what it declares fails here, not first on Substrate.
+  const limit = info?.memoryBytes ?? null;
+  const mem = limit ? ["--memory", String(limit), "--memory-swap", String(limit)] : [];
+
   if (profile === "grpc") {
     const port = info?.grpcPort ?? null;
     const svc = name();
-    const started = await docker(["run", "-d", "--name", svc, ...sandbox(), ...engramEnv,
+    const started = await docker(["run", "-d", "--name", svc, ...sandbox(), ...mem, ...engramEnv,
       ...(port ? ["-e", `PORT=${port}`] : []), ref]);
     let running = started.code === 0;
     let isListening = false;
@@ -194,26 +200,32 @@ export async function runGate(o: GateOptions, docker: Docker): Promise<Report> {
       isListening = listening(probe.stdout.toString("utf8"), port);
     }
     const logs = await docker(["logs", "--tail", "5", svc]);
+    const oom = (await docker(["inspect", "-f", "{{.State.OOMKilled}}", svc])).stdout.toString().trim() === "true";
     await docker(["rm", "-f", svc]);
     const why = started.code !== 0 ? started.stderr : logs.stderr || logs.stdout.toString("utf8");
     checks.push(checkServe(running, isListening, port, why.trim().split("\n").slice(-1)[0]?.slice(0, 120) || ""));
     for (const id of ["run", "relocated", "missing-env"]) checks.push(c(id, "n/a", "grpc profile (no stdout/exit-code contract)"));
+    checks.push(checkMemory(limit, [{ code: oom ? 137 : 0, stdout: Buffer.alloc(0), stderr: "", timedOut: false }]));
     return report(analyzer, digest, profile);
   }
 
   const fixture = resolve(o.fixture);
   const schema = JSON.parse(readFileSync(o.schemaPath, "utf8"));
   const want = { schema, name: analyzer, repoNodeId: FIXTURE_REPO_NODE_ID, sha: FIXTURE_SHA };
+  const runs: { code: number; stdout: Buffer; stderr: string; timedOut: boolean }[] = [];
   const contractRun = async (extra: string[], env: string[]) => {
     const n = name();
-    return docker(["run", "--rm", "--name", n, ...sandbox(), ...extra, ...engramEnv, ...env, ref],
+    const r = await docker(["run", "--rm", "--name", n, ...sandbox(), ...mem, ...extra, ...engramEnv, ...env, ref],
       { timeoutMs, onTimeout: async () => { await docker(["rm", "-f", n]); } });
+    runs.push(r);
+    return r;
   };
   const ids = ["-e", `REPO_NODE_ID=${FIXTURE_REPO_NODE_ID}`, "-e", `REPO_SHA=${FIXTURE_SHA}`];
   checks.push(checkRun("run", await contractRun(["-v", `${fixture}:/repo:ro`], ids), want));
   checks.push(checkRun("relocated", await contractRun(["-v", `${fixture}:${RELOCATED_ROOT}:ro`, "-w", "/"],
     [...ids, "-e", `REPO_ROOT=${RELOCATED_ROOT}`]), want));
   checks.push(checkMissingEnv(await contractRun(["-v", `${fixture}:/repo:ro`], ["-e", `REPO_SHA=${FIXTURE_SHA}`])));
+  checks.push(checkMemory(limit, runs));
   return report(analyzer, digest, profile);
 }
 
