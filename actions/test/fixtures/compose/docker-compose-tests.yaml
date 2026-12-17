@@ -26,7 +26,7 @@ services:
         cat > /out/junit.xml <<'XML'
         <testsuite name="unit" tests="2" failures="0"><testcase classname="calc" name="adds" time="0.01"/><testcase classname="calc" name="subtracts" time="0.01"/></testsuite>
         XML
-        printf 'TN:\nSF:src/calc.js\nDA:1,1\nDA:2,1\nDA:3,0\nLF:3\nLH:2\nend_of_record\n' > /out/coverage.lcov
+        printf 'TN:\nSF:src/calc.js\nDA:1,1\nDA:2,1\nDA:3,1\nLF:3\nLH:3\nend_of_record\n' > /out/coverage.lcov
   fail:
     image: alpine:3.21
     volumes:

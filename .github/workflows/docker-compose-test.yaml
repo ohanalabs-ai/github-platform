@@ -203,7 +203,8 @@ jobs:
           command: "docker compose -f ${{ inputs.compose-file }} run --rm ${{ matrix.phase }}"
           thresholds: ${{ inputs.coverage-thresholds }}
           fail-below-min: ${{ inputs.coverage-fail-below-min }}
-          check-run: "true"
+          # informational unless the caller gates on it: a coverage check run goes red below the low threshold
+          check-run: ${{ inputs.coverage-fail-below-min && 'true' || 'false' }}
           artifact-name: coverage-results-${{ matrix.phase }}
 
       # Every run publishes what it did, on every outcome (owner rule 2026-10-13) — including a checkout

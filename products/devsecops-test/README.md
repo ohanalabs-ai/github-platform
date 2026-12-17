@@ -66,7 +66,7 @@ old workflow had, rebuilt on these composites. A `plan` job turns `phases` into 
 | `test-report-format` | `auto` | `auto` \| `junit` \| `tap` |
 | `coverage-report-paths` | `build/reports/{phase}/coverage*` | a phase without coverage only warns |
 | `coverage-report-format` | `auto` | `auto` \| `cobertura` \| `jacoco` \| `lcov` \| `go` |
-| `coverage-thresholds` / `coverage-fail-below-min` | `70 85` / `false` | irongut-style |
+| `coverage-thresholds` / `coverage-fail-below-min` | `70 85` / `false` | irongut-style; the coverage check run is created only with `coverage-fail-below-min: true` (below the low threshold it goes red) — otherwise coverage is the sticky comment + summary |
 | `env` | `''` | **non-secret** `KEY=VALUE` lines exported to the compose run |
 | `timeout-minutes` | `30` | per phase (give a kind phase more: call the workflow twice, once with a longer timeout) |
 | `runner` | `ubuntu-latest` | |
