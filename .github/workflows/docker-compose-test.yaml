@@ -1,0 +1,238 @@
+# 🐳 Reusable "run the caller's dockerized tests, then report them" — the devsecops-test product
+# (products/devsecops-test/README.md): the rewrite, on the github-platform composites, of the old
+# ohana-github docker-compose-devsecops-test-workflow.yaml (its lint + test jobs; the SonarQube job is
+# NOT ported — a separate scan concern with its own secret).
+#
+# The contract (one file per repo, one compose SERVICE per phase):
+#   docker-compose-tests.yaml            the caller's file (input `compose-file`)
+#     services: { lint: …, unit: …, integration: …, functional: … }   the names are the `phases`
+#     each service bind-mounts ${CURRENT_DIR:-.} (= the checkout) and writes its reports into it, e.g.
+#       build/reports/<phase>/junit*.xml   (JUnit XML / TAP)        ← `test-report-paths`
+#       build/reports/<phase>/coverage*    (Cobertura/JaCoCo/LCOV/Go) ← `coverage-report-paths`
+#
+# One job per phase (matrix, fail-fast off, so one red phase never hides another):
+#   checkout caller → checkout THIS repo's helpers at this workflow's commit → `docker compose build <phase>`
+#   + `docker compose run --rm <phase>` (actions/test/compose-phase/phase.ts) → junit-report + coverage-report
+#   (`if: always()`: sticky PR comment, check run, artifact) → 📋 run summary (every outcome, failure included).
+# All logic is TypeScript through actions/github-script (no npm deps, no bash/python scripts).
+#
+# Caller job permissions: contents: read · pull-requests: write (sticky comments) · checks: write (check runs).
+# On a fork PR the token is read-only: the report steps degrade to warnings and the phase still gates.
+# A phase that needs the host Docker daemon (e.g. kind) mounts /var/run/docker.sock in ITS service — a
+# trade-off the caller's compose file makes; never run that for untrusted fork code with secrets.
+name: 🐳 docker-compose-test
+run-name: "🐳 docker compose tests (${{ inputs.phases }}) — ${{ inputs.compose-file }}"
+
+on:
+  workflow_call:
+    inputs:
+      compose-file:
+        description: "The caller's compose file, relative to `working-directory`"
+        type: string
+        required: false
+        default: docker-compose-tests.yaml
+      working-directory:
+        description: "Directory (in the caller's checkout) the compose file lives in and `docker compose` runs from"
+        type: string
+        required: false
+        default: "."
+      phases:
+        description: "Compose services to run, one job each (space/comma/newline separated), e.g. `lint unit integration`"
+        type: string
+        required: false
+        default: "lint test"
+      test-report-paths:
+        description: "JUnit/TAP report files/globs/dirs per phase, relative to the checkout; `{phase}` is replaced by the service name"
+        type: string
+        required: false
+        default: "build/reports/{phase}/junit*.xml"
+      test-report-format:
+        description: "auto | junit | tap"
+        type: string
+        required: false
+        default: auto
+      coverage-report-paths:
+        description: "Coverage files/globs/dirs per phase (`{phase}` replaced); a phase without coverage only warns"
+        type: string
+        required: false
+        default: "build/reports/{phase}/coverage*"
+      coverage-report-format:
+        description: "auto | cobertura | jacoco | lcov | go"
+        type: string
+        required: false
+        default: auto
+      coverage-thresholds:
+        description: "\"<low> <high>\" percentages (❌ below low, ✅ at/above high)"
+        type: string
+        required: false
+        default: "70 85"
+      coverage-fail-below-min:
+        description: "Fail a phase whose overall line rate is below the low threshold"
+        type: boolean
+        required: false
+        default: false
+      env:
+        description: "NON-SECRET `KEY=VALUE` lines exported to the compose run (CURRENT_DIR is always the checkout)"
+        type: string
+        required: false
+        default: ""
+      timeout-minutes:
+        description: "Per-phase job timeout (a kind phase needs more than the default)"
+        type: number
+        required: false
+        default: 30
+      runner:
+        description: "Runner label"
+        type: string
+        required: false
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+env:
+  PLATFORM_REPO: ohanalabs-ai/github-platform
+  PLATFORM_DIR: .compose-platform
+
+jobs:
+  plan:
+    name: 📋 plan
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: 📥 docker-compose-test helpers (this workflow's commit)
+        id: helpers
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: ${{ env.PLATFORM_DIR }}
+          sparse-checkout: actions/test/compose-phase
+          persist-credentials: false
+
+      - name: 🧮 phases → matrix
+        id: plan
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PHASES: ${{ inputs.phases }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.PLATFORM_DIR}/actions/test/compose-phase/plan.ts`);
+            await run({ core });
+
+  phase:
+    name: 🐳 ${{ matrix.phase }}
+    needs: plan
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: 📥 checkout the caller
+        id: checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: 📥 docker-compose-test helpers + report composites (this workflow's commit)
+        id: helpers
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: ${{ env.PLATFORM_DIR }}
+          sparse-checkout: |
+            actions/test
+            actions/github/run-summary
+          persist-credentials: false
+
+      - name: 🧭 resolve the phase's report paths
+        id: paths
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PHASE: ${{ matrix.phase }}
+          TEST_PATHS: ${{ inputs.test-report-paths }}
+          COVERAGE_PATHS: ${{ inputs.coverage-report-paths }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        with:
+          script: |
+            const { substitutePhase } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.PLATFORM_DIR}/actions/test/compose-phase/plan.ts`);
+            // report paths are relative to the checkout (the contract: the service writes into CURRENT_DIR)
+            core.setOutput('test', substitutePhase(process.env.TEST_PATHS, process.env.PHASE));
+            core.setOutput('coverage', substitutePhase(process.env.COVERAGE_PATHS, process.env.PHASE));
+
+      - name: 🐳 docker compose build + run ${{ matrix.phase }}
+        id: compose
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PHASE: ${{ matrix.phase }}
+          COMPOSE_FILE: ${{ inputs.compose-file }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          EXTRA_ENV: ${{ inputs.env }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.PLATFORM_DIR}/actions/test/compose-phase/phase.ts`);
+            await run({ core, exec });
+
+      - name: ✅ test results
+        id: junit
+        if: ${{ always() && steps.paths.outcome == 'success' }}
+        uses: ./.compose-platform/actions/test/junit-report
+        with:
+          paths: ${{ steps.paths.outputs.test }}
+          format: ${{ inputs.test-report-format }}
+          title: "✅ ${{ matrix.phase }} · test results"
+          command: "docker compose -f ${{ inputs.compose-file }} run --rm ${{ matrix.phase }}"
+          check-run: "true"
+          fail-on-failure: "true"
+          artifact-name: test-results-${{ matrix.phase }}
+
+      - name: ☂️ code coverage
+        id: coverage
+        if: ${{ always() && steps.paths.outcome == 'success' }}
+        uses: ./.compose-platform/actions/test/coverage-report
+        with:
+          paths: ${{ steps.paths.outputs.coverage }}
+          format: ${{ inputs.coverage-report-format }}
+          title: "☂️ ${{ matrix.phase }} · code coverage"
+          command: "docker compose -f ${{ inputs.compose-file }} run --rm ${{ matrix.phase }}"
+          thresholds: ${{ inputs.coverage-thresholds }}
+          fail-below-min: ${{ inputs.coverage-fail-below-min }}
+          check-run: "true"
+          artifact-name: coverage-results-${{ matrix.phase }}
+
+      # Every run publishes what it did, on every outcome (owner rule 2026-10-13) — including a checkout
+      # failure before the helpers exist (inline fallback).
+      - name: 📋 run summary
+        if: ${{ always() }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          HELPERS: ${{ github.workspace }}/.compose-platform/actions/github/run-summary
+          TITLE: 🐳 docker compose test · ${{ matrix.phase }}
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            📥 checkout=${{ steps.checkout.outcome }}
+            📥 helpers=${{ steps.helpers.outcome }}
+            🧭 paths=${{ steps.paths.outcome }}
+            🐳 compose=${{ steps.compose.outcome }}
+            ✅ test results=${{ steps.junit.outcome }}
+            ☂️ coverage=${{ steps.coverage.outcome }}
+          FACTS: |
+            Compose file=${{ inputs.working-directory }}/${{ inputs.compose-file }}
+            Phase=${{ matrix.phase }}
+            Exit code=${{ steps.compose.outputs.exit-code }}
+            Tests (total/failed)=${{ steps.junit.outputs.total }}/${{ steps.junit.outputs.failed }}
+            Line coverage %=${{ steps.coverage.outputs.line-rate }}
+        with:
+          script: |
+            try {
+              const { default: run } = await import(`${process.env.HELPERS}/summary.ts`);
+              await run({ core, exec, github, context });
+            } catch (err) {
+              await core.summary.addRaw(`## 📋 ${process.env.TITLE} — ${process.env.JOB_STATUS}\n\n${process.env.STEP_OUTCOMES}\n\n(run-summary helper unavailable: ${err.message})\n`, true).write();
+            }

@@ -1,0 +1,86 @@
+# 🧪 End-to-end self-test of the reusable docker-compose-test.yaml (products/devsecops-test) on THIS repo's
+# pull requests, as a caller would use it (`uses: ./.github/workflows/docker-compose-test.yaml`), against the
+# fixture actions/test/fixtures/compose/docker-compose-tests.yaml: a green run (lint + unit → JUnit + LCOV
+# coverage, sticky comments, check runs) and, on a manual dispatch only, a red run (a phase that exits 1 must
+# turn the callee red).
+# No cluster, no secrets; docker + alpine only.
+name: 🧪 docker-compose-test-selftest
+run-name: "🧪 docker-compose-test self-test — ${{ github.event.pull_request.title || github.ref_name }}"
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/docker-compose-test.yaml"
+      - ".github/workflows/docker-compose-test-selftest.yaml"
+      - "actions/test/**"
+      - "actions/github/run-summary/**"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/docker-compose-test.yaml"
+      - ".github/workflows/docker-compose-test-selftest.yaml"
+      - "actions/test/**"
+      - "actions/github/run-summary/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  lint:
+    name: 🚨 actionlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: ⚙️ actionlint (the reusable workflow + this one)
+        run: docker run --rm -v "$PWD":/repo --workdir /repo rhysd/actionlint:1.7.12 -color .github/workflows/docker-compose-test.yaml .github/workflows/docker-compose-test-selftest.yaml
+
+  green:
+    name: ✅ green · lint + unit
+    uses: ./.github/workflows/docker-compose-test.yaml
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    with:
+      compose-file: actions/test/fixtures/compose/docker-compose-tests.yaml
+      phases: lint unit
+      timeout-minutes: 10
+
+  red:
+    name: ❌ red · a failing phase (expected)
+    # The callee MUST fail, which turns the whole run red — so this leg runs only on a manual dispatch
+    # (Actions → run workflow), where its red result is the proof; PRs run the green leg only.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/docker-compose-test.yaml
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    with:
+      compose-file: actions/test/fixtures/compose/docker-compose-tests.yaml
+      phases: fail
+      timeout-minutes: 10
+
+  assert:
+    name: 🔎 assert
+    needs: [green, red]
+    if: ${{ always() && github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          GREEN: ${{ needs.green.result }}
+          RED: ${{ needs.red.result }}
+        with:
+          script: |
+            const checks = [['green phases pass', process.env.GREEN, 'success'], ['the red leg is skipped outside a manual dispatch', process.env.RED, 'skipped']];
+            const rows = checks.map(([n, got, want]) => `| ${n} | \`${got}\` | \`${want}\` | ${got === want ? '✅' : '❌'} |`);
+            const bad = checks.filter(([, got, want]) => got !== want);
+            await core.summary.addRaw(['## 🔎 docker-compose-test — assertions', '', '| Check | Got | Expected | |', '|---|---|---|---|', ...rows, '',
+              bad.length ? `**❌ ${bad.length} mismatch(es)**` : '**✅ as expected**', ''].join('\n'), true).write();
+            if (bad.length) core.setFailed(bad.map(([n, g, w]) => `${n}: got ${g}, want ${w}`).join('; '));

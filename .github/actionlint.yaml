@@ -31,3 +31,7 @@ paths:
   .github/workflows/upstream-release-watch.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # docker-compose-test.yaml (devsecops-test) checks out actions/test/compose-phase + the report composites the same way.
+  .github/workflows/docker-compose-test.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
