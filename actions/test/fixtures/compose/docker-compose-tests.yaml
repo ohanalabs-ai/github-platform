@@ -1,0 +1,42 @@
+# Fixture for .github/workflows/docker-compose-test-selftest.yaml — a caller's docker-compose-tests.yaml in
+# miniature: one service per phase, reports written into the checkout through ${CURRENT_DIR}. Plain
+# alpine + sh because this is a fixture (the "tests" only emit canned reports); `fail` exits 1 ON PURPOSE.
+services:
+  lint:
+    image: alpine:3.21
+    volumes:
+      - ${CURRENT_DIR:-.}/build/reports/lint:/out
+    command:
+      - sh
+      - -c
+      - |
+        echo "linting 3 files ... clean"
+        cat > /out/junit.xml <<'XML'
+        <testsuite name="lint" tests="1" failures="0"><testcase classname="lint" name="no-warnings" time="0.01"/></testsuite>
+        XML
+  unit:
+    image: alpine:3.21
+    volumes:
+      - ${CURRENT_DIR:-.}/build/reports/unit:/out
+    command:
+      - sh
+      - -c
+      - |
+        echo "running unit tests ..."
+        cat > /out/junit.xml <<'XML'
+        <testsuite name="unit" tests="2" failures="0"><testcase classname="calc" name="adds" time="0.01"/><testcase classname="calc" name="subtracts" time="0.01"/></testsuite>
+        XML
+        printf 'TN:\nSF:src/calc.js\nDA:1,1\nDA:2,1\nDA:3,1\nLF:3\nLH:3\nend_of_record\n' > /out/coverage.lcov
+  fail:
+    image: alpine:3.21
+    volumes:
+      - ${CURRENT_DIR:-.}/build/reports/fail:/out
+    command:
+      - sh
+      - -c
+      - |
+        echo "this phase fails on purpose"
+        cat > /out/junit.xml <<'XML'
+        <testsuite name="fail" tests="1" failures="1"><testcase classname="calc" name="divides" time="0.01"><failure message="expected 2, got 3"/></testcase></testsuite>
+        XML
+        exit 1
