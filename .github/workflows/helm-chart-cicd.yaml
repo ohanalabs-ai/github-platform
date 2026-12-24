@@ -1,0 +1,340 @@
+# ⎈ helm-chart-cicd — package, lint, render, publish and attest a Helm chart as an OCI artifact
+# (products/devsecops-kubernetes). The chart counterpart of docker-multiarch-cicd.yaml: same events, same
+# PR-preview-then-delete lifecycle, same attestation-mode behaviour, so a fork that builds its own image with
+# the Vionix pipeline can publish its own chart too (instead of depending on an upstream chart registry).
+#
+#   pull_request (opened/synchronize/reopened)  → 📦 chart: <chartVersion>-pr.<N>.<sha7>
+#                                                  to oci://<registry>/<namespace>/pr/<N>/<chart>  (+ sticky PR comment)
+#   pull_request closed                         → 🗑️ pr-delete: deletes the package <namespace>/pr/<N>/<chart>
+#   push to a branch / workflow_dispatch         → 📦 chart: <chartVersion>-<branch>.<sha7>
+#                                                  to oci://<registry>/<namespace>/<chart>
+#   push of a tag <release-tag-prefix><chartVersion> → 📦 chart: <chartVersion> (a version that exists is never overwritten)
+#
+# Every version is SemVer 2.0 (Helm rejects anything else); <chartVersion> is Chart.yaml's `version`, so the
+# chart's own version is the base of every build. The steps (all TypeScript under actions/helm/chart/, run by
+# actions/github-script from THIS reusable's commit, job.workflow_sha; unit tests in actions/helm/chart/lib.test.ts):
+#   vars.ts      mode + version + names (the first gate)
+#   install.ts   helm, pinned by version + SHA-256 (actions/kubernetes/manifest-check/install.ts — the org's one helm pin)
+#   package.ts   helm dependency build (if declared) → helm lint → helm package --version → helm template of the .tgz
+#   push.ts      helm registry login (stdin) → helm push → helm pull round trip (sha256 must match the packaged .tgz)
+#   provenance   attestation-mode, resolved exactly as in docker-multiarch-cicd.yaml:
+#                auto: public repo → GitHub artifact attestation (actions/attest-build-provenance, pushed to the
+#                registry); private repo → none HERE (GitHub attestations on private repos need Enterprise Cloud):
+#                sign the digest in a following docker-image-attest.yaml job with the `build_identity` output
+#                (ref / release builds; pass `sbom: false` and `signer-workflow: <this file>`).
+#                github: force GitHub attestations · cosign: EXPLICIT opt-in to Sigstore keyless (PUBLIC Rekor log)
+#                · none: skip.
+#   comment.ts   the sticky PR comment · delete.ts  the PR package deletion
+name: ⎈ helm-chart-cicd
+run-name: ⎈ Helm chart ${{ inputs.chart-path }} for ${{ github.event_name == 'pull_request' && format('PR {0}', github.event.pull_request.number) || github.ref_name }}
+
+on:
+  workflow_call:
+    inputs:
+      chart-path:
+        description: Directory of the chart (the one with Chart.yaml), relative to the repository root, e.g. charts/my-operator.
+        required: true
+        type: string
+      registry:
+        description: OCI registry the chart is pushed to.
+        required: false
+        type: string
+        default: ghcr.io
+      namespace:
+        description: >-
+          Repository path under the registry, without the chart name. Default "" = <owner>/charts, so a chart
+          named my-operator lands at oci://ghcr.io/<owner>/charts/my-operator (PR builds under …/charts/pr/<N>/my-operator).
+        required: false
+        type: string
+        default: ""
+      release-tag-prefix:
+        description: A release tag must be <prefix><Chart.yaml version> (or the bare version). Default "v" (v1.2.3).
+        required: false
+        type: string
+        default: v
+      lint-strict:
+        description: Run `helm lint --strict` (lint warnings fail).
+        required: false
+        type: boolean
+        default: false
+      values-files:
+        description: Optional values files (newline/comma list, repo-relative) used by helm lint and helm template.
+        required: false
+        type: string
+        default: ""
+      kube-version:
+        description: Optional `helm template --kube-version` (e.g. 1.35.0) for charts whose kubeVersion constraint needs it.
+        required: false
+        type: string
+        default: ""
+      attestation-mode:
+        description: >-
+          How the chart digest gets verifiable build provenance (as in docker-multiarch-cicd.yaml). auto (default):
+          public repo → GitHub attestations; private repo → none here (sign with the org's key in a following
+          docker-image-attest.yaml job). github: force GitHub attestations. cosign: EXPLICIT opt-in to Sigstore
+          keyless (writes the repo/workflow/digest to the PUBLIC Rekor log). none: skip provenance.
+        required: false
+        type: string
+        default: auto
+      comment:
+        description: Post / update the sticky Helm chart comment on PR builds.
+        required: false
+        type: boolean
+        default: true
+      github-actions-runner:
+        description: Where to run (a Linux x64 or arm64 runner).
+        required: false
+        type: string
+        default: ubuntu-latest
+      github-job-timeout-minutes:
+        description: Per-job timeout.
+        required: false
+        type: number
+        default: 10
+    outputs:
+      chart_name:
+        description: The chart's name (Chart.yaml).
+        value: ${{ jobs.chart.outputs.chart_name }}
+      chart_version:
+        description: The version this run published (e.g. 0.19.1-pr.4.abc1234, 0.19.1-main.abc1234, 0.19.1). Empty when nothing was published.
+        value: ${{ jobs.chart.outputs.chart_version }}
+      chart_repository:
+        description: The oci:// repository `helm pull` takes (oci://ghcr.io/<namespace>[/pr/<N>]/<chart>).
+        value: ${{ jobs.chart.outputs.chart_repository }}
+      chart_ref:
+        description: Full reference of the published chart (oci://<registry>/<namespace>[/pr/<N>]/<chart>:<tag>).
+        value: ${{ jobs.chart.outputs.chart_ref }}
+      chart_digest:
+        description: The OCI manifest digest (sha256:…) of the published chart.
+        value: ${{ jobs.chart.outputs.chart_digest }}
+      chart_subject:
+        description: Digest-pinned subject (<registry>/<namespace>[/pr/<N>]/<chart>@sha256:…) — what attestations name.
+        value: ${{ jobs.chart.outputs.chart_subject }}
+      chart_tgz_sha256:
+        description: sha256 (hex) of the packaged .tgz — the chart layer of the OCI artifact; what a vendored copy is checked against.
+        value: ${{ jobs.chart.outputs.chart_tgz_sha256 }}
+      build_identity:
+        description: >-
+          Ref/release builds: base64(JSON) of the build job's GitHub OIDC claims (job_workflow_ref = THIS reusable) —
+          never the token. Pass it with chart_subject to docker-image-attest.yaml. Empty for PR builds.
+        value: ${{ jobs.chart.outputs.build_identity }}
+      builder_id:
+        description: The builder.id the provenance will carry. Empty when build_identity is.
+        value: ${{ jobs.chart.outputs.builder_id }}
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
+  pull-requests: write
+
+env:
+  ATTEST_MODE: ${{ inputs.attestation-mode != '' && inputs.attestation-mode != 'auto' && inputs.attestation-mode || (github.event.repository.visibility == 'private' && 'none') || 'github' }}
+
+concurrency:
+  group: ${{ github.workflow }}-helm-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.chart-path }}
+  cancel-in-progress: false
+
+jobs:
+  chart:
+    name: 📦 chart
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'closed') }}
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
+    outputs:
+      chart_name: ${{ steps.vars.outputs.chart_name }}
+      chart_version: ${{ steps.push.outputs.digest && steps.vars.outputs.chart_version || '' }}
+      chart_repository: ${{ steps.push.outputs.digest && format('{0}/{1}', steps.vars.outputs.chart_repository, steps.vars.outputs.chart_name) || '' }}
+      chart_ref: ${{ steps.push.outputs.chart-ref }}
+      chart_digest: ${{ steps.push.outputs.digest }}
+      chart_subject: ${{ steps.push.outputs.subject }}
+      chart_tgz_sha256: ${{ steps.package.outputs.tgz-sha256 }}
+      build_identity: ${{ steps.build_identity.outputs.build-identity }}
+      builder_id: ${{ steps.build_identity.outputs.builder-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Load the helm helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .helm-platform
+          sparse-checkout: |
+            actions/helm/chart
+            actions/kubernetes/manifest-check
+            actions/oci
+            actions/docker/attest
+          persist-credentials: false
+
+      - name: 🧭 version and names
+        id: vars
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          CHART_PATH: ${{ inputs.chart-path }}
+          REGISTRY: ${{ inputs.registry }}
+          NAMESPACE: ${{ inputs.namespace }}
+          RELEASE_TAG_PREFIX: ${{ inputs.release-tag-prefix }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/helm/chart/vars.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🔧 helm (pinned version + SHA-256)
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          TOOLS: helm
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/kubernetes/manifest-check/install.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 📦 lint, package, render
+        id: package
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          CHART_PATH: ${{ inputs.chart-path }}
+          CHART_NAME: ${{ steps.vars.outputs.chart_name }}
+          CHART_VERSION: ${{ steps.vars.outputs.chart_version }}
+          HAS_DEPENDENCIES: ${{ steps.vars.outputs.has_dependencies }}
+          LINT_STRICT: ${{ inputs.lint-strict }}
+          VALUES_FILES: ${{ inputs.values-files }}
+          KUBE_VERSION: ${{ inputs.kube-version }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/helm/chart/package.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 📤 push (${{ steps.vars.outputs.mode }} ${{ steps.vars.outputs.chart_version }})
+        id: push
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          TGZ: ${{ steps.package.outputs.tgz }}
+          TGZ_SHA256: ${{ steps.package.outputs.tgz-sha256 }}
+          CHART_NAME: ${{ steps.vars.outputs.chart_name }}
+          CHART_VERSION: ${{ steps.vars.outputs.chart_version }}
+          CHART_REPOSITORY: ${{ steps.vars.outputs.chart_repository }}
+          MODE: ${{ steps.vars.outputs.mode }}
+          REGISTRY: ${{ inputs.registry }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/helm/chart/push.ts`);
+            await run({ core, exec, github, context });
+
+      # attest-build-provenance (push-to-registry) and cosign read the Docker credential store, not helm's.
+      - name: Login to the registry (attestations)
+        if: env.ATTEST_MODE == 'github' || env.ATTEST_MODE == 'cosign'
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Attest build provenance
+        if: env.ATTEST_MODE == 'github'
+        uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
+        with:
+          subject-name: ${{ steps.push.outputs.image-base }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          show-summary: true
+
+      - name: Install cosign (attestation-mode cosign)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: 🔏 sign + attest SLSA provenance with cosign (keyless)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SUBJECT: ${{ steps.push.outputs.subject }}
+          BUILD_TYPE: https://github.com/ohanalabs-ai/github-platform/.github/workflows/helm-chart-cicd.yaml
+          COSIGN_YES: "true"
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/helm/chart/sign.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🪪 build identity (OIDC claims for docker-image-attest.yaml)
+        id: build_identity
+        if: steps.vars.outputs.mode == 'ref' || steps.vars.outputs.mode == 'release'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/docker/attest/identity.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 💬 Helm chart metadata (summary + sticky PR comment)
+        if: steps.push.outputs.digest != '' && (steps.vars.outputs.mode != 'pr' || inputs.comment)
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PR_NUMBER: ${{ steps.vars.outputs.mode == 'pr' && steps.vars.outputs.pr || '' }}
+          MODE: ${{ steps.vars.outputs.mode }}
+          CHART_NAME: ${{ steps.vars.outputs.chart_name }}
+          CHART_VERSION: ${{ steps.vars.outputs.chart_version }}
+          CHART_REF: ${{ steps.push.outputs.chart-ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TGZ_SHA256: ${{ steps.package.outputs.tgz-sha256 }}
+          ATTEST_MODE: ${{ env.ATTEST_MODE }}
+          PACKAGE_OWNER: ${{ steps.vars.outputs.package_owner }}
+          PACKAGE_NAME: ${{ steps.vars.outputs.package_name }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/helm/chart/comment.ts`);
+            await run({ core, exec, github, context });
+
+  pr-delete:
+    name: 🗑️ pr-delete
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout (the chart's Chart.yaml names the package)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: ${{ inputs.chart-path }}
+          persist-credentials: false
+
+      - name: Load the helm helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .helm-platform
+          sparse-checkout: |
+            actions/helm/chart
+          persist-credentials: false
+
+      - name: 🧭 the PR's chart package
+        id: vars
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          CHART_PATH: ${{ inputs.chart-path }}
+          REGISTRY: ${{ inputs.registry }}
+          NAMESPACE: ${{ inputs.namespace }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/helm/chart/vars.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🗑️ delete the PR's chart package
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PACKAGE_OWNER: ${{ steps.vars.outputs.package_owner }}
+          PACKAGE_NAME: ${{ steps.vars.outputs.package_name }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.helm-platform/actions/helm/chart/delete.ts`);
+            await run({ core, exec, github, context });

@@ -35,3 +35,7 @@ paths:
   .github/workflows/docker-compose-test.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # helm-chart-cicd.yaml (devsecops-kubernetes) checks out actions/helm/chart (+ manifest-check, oci, docker/attest) the same way.
+  .github/workflows/helm-chart-cicd.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
