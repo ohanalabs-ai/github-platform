@@ -1,0 +1,86 @@
+# 🔌 artifactkeeper connect — offer a Keeper instance to this job the way Vault is offered: join the tailnet (Keeper and
+# Vault are tailnet-only), read Keeper's API token from Vault through a GitHub JWT role, output it masked.
+# Tailnet: the Tailscale OAuth client (works on pull_request runs too; the gitops-argocd-group pattern) OR the secretless
+# OIDC federated identity (admits refs/heads/* only: no pull_request runs). Vault: hashicorp/vault-action, JWT auth.
+name: 🔌 artifactkeeper connect
+description: "Join the tailnet and read the Keeper API token from Vault (JWT role); output the token, masked"
+inputs:
+  tailscale-oauth-client-id:
+    description: "Tailscale OAuth client id (secret TS_OAUTH_CLIENT_ID). With tailscale-oauth-secret: works on pull_request runs"
+    required: false
+    default: ""
+  tailscale-oauth-secret:
+    description: "Tailscale OAuth client secret (secret TS_OAUTH_SECRET)"
+    required: false
+    default: ""
+  tailscale-federated-client-id:
+    description: "Secretless alternative: vars.TS_FEDERATED_CLIENT_ID (refs/heads/* runs only)"
+    required: false
+    default: ""
+  tailscale-audience:
+    description: "Its audience: vars.TS_FEDERATED_AUDIENCE"
+    required: false
+    default: ""
+  tailscale-tags:
+    description: "Node tags"
+    required: false
+    default: "tag:ci"
+  vault-addr:
+    description: "Vault URL, e.g. https://vault.platform.planeo.dev"
+    required: true
+  vault-jwt-path:
+    description: "The JWT auth mount"
+    required: false
+    default: jwt
+  vault-jwt-audience:
+    description: "The audience the Vault role binds (e.g. https://github.com/planeodev)"
+    required: true
+  vault-role:
+    description: "The Vault role this job logs in with"
+    required: true
+  token-vault-path:
+    description: "The KV path of Keeper's API token, e.g. planeo/data/clouds/aws/eks/platform/artifact-keeper/automation"
+    required: true
+  token-vault-key:
+    description: "The key holding the token"
+    required: false
+    default: api_token
+outputs:
+  token:
+    description: "Keeper's API token (masked)"
+    value: ${{ steps.vault.outputs.AK_TOKEN }}
+runs:
+  using: composite
+  steps:
+    - name: 🌐 tailnet (Tailscale OAuth client)
+      if: inputs.tailscale-oauth-client-id != '' && inputs.tailscale-oauth-secret != ''
+      uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0 (adds --accept-routes itself)
+      with:
+        oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
+        oauth-secret: ${{ inputs.tailscale-oauth-secret }}
+        tags: ${{ inputs.tailscale-tags }}
+    - name: 🌐 tailnet (secretless federated identity)
+      if: (inputs.tailscale-oauth-client-id == '' || inputs.tailscale-oauth-secret == '') && inputs.tailscale-federated-client-id != ''
+      uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0
+      with:
+        oauth-client-id: ${{ inputs.tailscale-federated-client-id }}
+        audience: ${{ inputs.tailscale-audience }}
+        tags: ${{ inputs.tailscale-tags }}
+    - name: 🚫 no tailnet credential
+      if: (inputs.tailscale-oauth-client-id == '' || inputs.tailscale-oauth-secret == '') && inputs.tailscale-federated-client-id == ''
+      shell: bash
+      run: |
+        echo "::error::neither the Tailscale OAuth secrets nor a federated identity was passed — Keeper and Vault are tailnet-only"
+        exit 1
+    - name: 🔑 Keeper token from Vault (role ${{ inputs.vault-role }})
+      id: vault
+      uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+      with:
+        url: ${{ inputs.vault-addr }}
+        method: jwt
+        path: ${{ inputs.vault-jwt-path }}
+        role: ${{ inputs.vault-role }}
+        jwtGithubAudience: ${{ inputs.vault-jwt-audience }}
+        exportEnv: false
+        secrets: |
+          ${{ inputs.token-vault-path }} ${{ inputs.token-vault-key }} | AK_TOKEN ;

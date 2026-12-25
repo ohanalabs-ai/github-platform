@@ -1,0 +1,72 @@
+# 🧪 artifact-keeper-selftest — the reusable artifact-keeper.yaml end to end, OFFLINE: fixture units under
+# tests/artifactkeeper/artifactkeeper and fixture plans under tests/artifactkeeper/plans (no tailnet, no Vault, no Keeper).
+# Proves the two dynamic matrices: 4 units planned → the no-work units (internal/maven, customers/ohanalabs.ai) dropped →
+# apply internal [docker] then apply customers [planeo.dev] (simulated), and the legacy key downgraded to a warning.
+name: 🧪 artifact-keeper-selftest
+run-name: "🧪 artifact-keeper selftest — ${{ github.event_name }} ${{ github.ref_name }}"
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/artifact-keeper*.yaml"
+      - "actions/build/artifactkeeper/**"
+      - "tests/artifactkeeper/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/artifact-keeper*.yaml"
+      - "actions/build/artifactkeeper/**"
+      - "tests/artifactkeeper/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+concurrency:
+  group: artifact-keeper-selftest-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  keeper:
+    name: 📦 artifact-keeper (fixtures)
+    uses: ./.github/workflows/artifact-keeper.yaml
+    with:
+      mode: apply
+      root: tests/artifactkeeper/artifactkeeper
+      plan-fixtures-dir: tests/artifactkeeper/plans
+      # every fixture unit, whatever this event changed (a PR touching only actions/ still exercises all four)
+      changed-files: >-
+        tests/artifactkeeper/artifactkeeper/internal/docker.json tests/artifactkeeper/artifactkeeper/internal/maven.json
+        tests/artifactkeeper/artifactkeeper/customers/planeo.dev.json tests/artifactkeeper/artifactkeeper/customers/ohanalabs.ai.json
+      environment-name: artifact-keeper-selftest
+      comment: false
+
+  verify:
+    name: ✅ verify the matrices
+    needs: keeper
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: ✅ only the units with work reached each apply matrix
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          RESULT: ${{ needs.keeper.result }}
+          UNITS: ${{ needs.keeper.outputs.units }}
+          INTERNAL: ${{ needs.keeper.outputs.internal-work }}
+          CUSTOMERS: ${{ needs.keeper.outputs.customers-work }}
+        with:
+          script: |
+            const names = (s) => JSON.parse(s || '[]').map((u) => `${u.scope}/${u.unit}`).join(',');
+            const checks = [
+              ['the reusable succeeded', process.env.RESULT === 'success', process.env.RESULT],
+              ['4 units planned', names(process.env.UNITS) === 'internal/docker,internal/maven,customers/ohanalabs.ai,customers/planeo.dev', names(process.env.UNITS)],
+              ['internal with work = docker', names(process.env.INTERNAL) === 'internal/docker', names(process.env.INTERNAL)],
+              ['customers with work = planeo.dev', names(process.env.CUSTOMERS) === 'customers/planeo.dev', names(process.env.CUSTOMERS)],
+            ];
+            await core.summary.addRaw(['## 🧪 artifact-keeper selftest', '', '| check | | got |', '|---|---|---|',
+              ...checks.map(([n, ok, got]) => `| ${n} | ${ok ? '✅' : '❌'} | \`${got}\` |`), ''].join('\n')).write();
+            const bad = checks.filter(([, ok]) => !ok);
+            if (bad.length) core.setFailed(bad.map(([n, , got]) => `${n}: got ${got}`).join('; '));
