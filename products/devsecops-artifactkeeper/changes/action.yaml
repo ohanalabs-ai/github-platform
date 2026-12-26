@@ -1,0 +1,58 @@
+# 🧮 devsecops-artifactkeeper changes — ONE scope's plan results (the downloaded <scope>__<unit>.json files) → the
+# units with work (the apply matrix; a unit whose plan creates and changes nothing is dropped), the scope's sticky PR
+# comment (addons-style table + per-unit <details>, marker <!-- artifact-keeper-<scope> -->) and the run summary.
+# No Keeper call. Logic: ../lib/report.ts.
+name: 🧮 artifact-keeper changes
+description: "One scope's Artifact Keeper plans → the apply matrix (units with work), the sticky PR comment, run summary"
+inputs:
+  scope:
+    description: "internal | customers"
+    required: true
+  results-dir:
+    description: "The directory holding the plan jobs' <scope>__<unit>.json files (searched recursively)"
+    required: false
+    default: ak-plans
+  mode:
+    description: "plan | apply — the report's title and mode column"
+    required: false
+    default: plan
+  comment:
+    description: "true → post / update the scope's sticky comment on the PR (none on the default branch)"
+    required: false
+    default: "true"
+  run-url:
+    description: "The link in the run column; empty → this run"
+    required: false
+    default: ""
+  github-token:
+    description: "Used to find the PR and post the comment (needs pull-requests: write)"
+    required: false
+    default: ${{ github.token }}
+outputs:
+  matrix:
+    description: "JSON array of the units with work, {scope, unit, file}"
+    value: ${{ steps.changes.outputs.matrix }}
+  count:
+    description: "How many units have work"
+    value: ${{ steps.changes.outputs.count }}
+  has-work:
+    description: "true when at least one unit has work"
+    value: ${{ steps.changes.outputs.has-work }}
+runs:
+  using: composite
+  steps:
+    - name: 🧮 ${{ inputs.scope }} — drop the units with no work, report
+      id: changes
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        SCOPE: ${{ inputs.scope }}
+        RESULTS_DIR: ${{ inputs.results-dir }}
+        MODE: ${{ inputs.mode }}
+        COMMENT: ${{ inputs.comment }}
+        RUN_URL: ${{ inputs.run-url }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const { default: run } = await import(`${process.env.LIB}/report.ts`);
+          await run({ core, exec, github, context });

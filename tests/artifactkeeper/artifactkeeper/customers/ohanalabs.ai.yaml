@@ -1,0 +1,20 @@
+# Self-test fixture: ohanalabs.ai, unchanged (dropped from the apply matrix).
+schema_version: 1
+repositories:
+  - key: maven-ohanalabs-ai-local
+    name: maven-ohanalabs-ai-local
+    format: maven
+    repo_type: local
+    visibility: private
+  - key: maven-ohanalabs-ai-virtual
+    name: maven-ohanalabs-ai-virtual
+    format: maven
+    repo_type: virtual
+    visibility: private
+    members:
+      - key: maven-apache-org-remote
+        priority: 1
+      - key: maven-gradle-org-remote
+        priority: 2
+      - key: maven-ohanalabs-ai-local
+        priority: 3

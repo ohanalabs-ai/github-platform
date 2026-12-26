@@ -1,0 +1,103 @@
+# 🛠️ devsecops-artifactkeeper ops — operations the config import cannot do. This release: `export` — Keeper's live
+# repositories (`ak admin config export [--repositories …]`) → one YAML unit file per unit under out-dir (remotes →
+# internal/<format>.yaml, locals and virtuals → customers/<domain>.yaml by the key's domain; anything else is listed
+# for a human to place), so a units repository can be seeded and its first plan is empty. `rename` and `delete`
+# (preview → gated run) are a later change. Knows only `url` + `token`. Logic: ../lib/export.ts.
+name: 🛠️ artifact-keeper ops
+description: "Artifact Keeper operations outside the config import; this release: export the live repositories to YAML unit files"
+inputs:
+  op:
+    description: "export (rename and delete: a later change)"
+    required: false
+    default: export
+  url:
+    description: "The Keeper instance URL"
+    required: false
+    default: ""
+  token:
+    description: "The Keeper admin API token. Masked; never printed or put on argv"
+    required: false
+    default: ""
+  repositories:
+    description: "Only these repository keys (comma or whitespace separated); empty → every repository"
+    required: false
+    default: ""
+  out-dir:
+    description: "Where internal/ and customers/ are written"
+    required: false
+    default: artifactkeeper
+  customer-domains:
+    description: "Customer domains to place locals and virtuals under (e.g. `planeo.dev ohanalabs.ai`); a two-label key domain needs none"
+    required: false
+    default: ""
+  export-file:
+    description: "Offline: an export document already on disk (`ak admin config export -o`) instead of calling Keeper"
+    required: false
+    default: ""
+  ak-version:
+    description: "The ak CLI release (pinned in actions/build/artifactkeeper/install.ts)"
+    required: false
+    default: "1.12.0"
+outputs:
+  files:
+    description: "JSON array of the unit files written"
+    value: ${{ steps.split.outputs.files }}
+  unplaced:
+    description: "How many repositories were left for a human to place (listed in the summary)"
+    value: ${{ steps.split.outputs.unplaced }}
+runs:
+  using: composite
+  steps:
+    - name: 🛠️ ${{ inputs.op }} — arguments
+      id: prep
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        OP: ${{ inputs.op }}
+        REPOSITORIES: ${{ inputs.repositories }}
+        AK_URL: ${{ inputs.url }}
+        TOKEN_SET: ${{ inputs.token != '' }}
+        EXPORT_FIXTURE: ${{ inputs.export-file }}
+      with:
+        script: |
+          const { prepare } = await import(`${process.env.LIB}/export.ts`);
+          await prepare({ core, exec, github, context });
+    - name: ⬇️ install ak ${{ inputs.ak-version }} (sha256-pinned)
+      if: steps.prep.outputs.live == 'true'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../../../actions/build/artifactkeeper
+        AK_VERSION: ${{ inputs.ak-version }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/install.ts`);
+          await run({ core, exec, github, context });
+    - name: 📤 ak admin config export
+      id: akexport
+      if: steps.prep.outputs.live == 'true'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../../../actions/build/artifactkeeper
+        AK_URL: ${{ inputs.url }}
+        AK_TOKEN_IN: ${{ inputs.token }}
+        AK_ARGS: ${{ steps.prep.outputs.args }}
+        AK_FORMAT_IN: json
+        ALLOW_FAILURE: "true"
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });
+    - name: 🗂️ export → unit files
+      id: split
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        LIVE: ${{ steps.prep.outputs.live }}
+        EXIT_CODE: ${{ steps.akexport.outputs.exit-code }}
+        EXPORT_FILE: ${{ steps.prep.outputs.export-file }}
+        OUT_DIR: ${{ inputs.out-dir }}
+        CUSTOMER_DOMAINS: ${{ inputs.customer-domains }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.LIB}/export.ts`);
+          await run({ core, exec, github, context });
