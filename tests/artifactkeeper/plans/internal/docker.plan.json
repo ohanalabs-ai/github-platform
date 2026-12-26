@@ -1,0 +1,1 @@
+{"create":["docker-docker-io-remote"],"update":[{"key":"docker-ghcr-io-remote","changes":["description"]}],"unchanged":[],"not_in_document":["npm-remote","pypi-remote"],"missing_secrets":[],"errors":[],"applicable":true,"applied":false}

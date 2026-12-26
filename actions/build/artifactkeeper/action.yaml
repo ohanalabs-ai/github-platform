@@ -1,0 +1,79 @@
+# 📦 artifactkeeper — install the pinned Artifact Keeper CLI (`ak`) and run ONE `ak` command against an instance.
+# A capability: it knows only its own inputs (`url`, `token`, `args`) and assumes the instance is reachable. How the
+# runner reaches Keeper and where the token comes from belong to the caller (see the top README's authoring rule).
+# Logic: install.ts + run.ts (TypeScript through actions/github-script). See README.md.
+name: 📦 artifactkeeper
+description: "Install the pinned ak CLI (sha256-checked) and run one ak command (JSON array of args) against an Artifact Keeper instance"
+inputs:
+  url:
+    description: "The Keeper instance URL (AK_INSTANCE), e.g. https://artifactkeeper.platform.planeo.dev"
+    required: false
+    default: ""
+  token:
+    description: "An API token (AK_TOKEN). Masked; never printed or put on argv"
+    required: false
+    default: ""
+  args:
+    description: 'The ak command as a JSON array of strings, e.g. ["admin","config","plan","doc.json"]. Empty → install only'
+    required: false
+    default: ""
+  format:
+    description: "AK_FORMAT: json (default), table, yaml, quiet"
+    required: false
+    default: json
+  allow-failure:
+    description: "true → a non-zero exit is an output, not a failed step (e.g. a plan that is not applicable exits 7)"
+    required: false
+    default: "false"
+  output-file:
+    description: "Where stdout is written (default: a file under RUNNER_TEMP)"
+    required: false
+    default: ""
+  ak-version:
+    description: "The ak release; must be pinned in install.ts"
+    required: false
+    default: "1.12.0"
+  install:
+    description: "false → ak is already on PATH (an earlier step of this job installed it)"
+    required: false
+    default: "true"
+outputs:
+  exit-code:
+    description: "ak's exit code"
+    value: ${{ steps.run.outputs.exit-code }}
+  output-file:
+    description: "The file holding ak's stdout"
+    value: ${{ steps.run.outputs.output-file }}
+  version:
+    description: "The installed ak version"
+    value: ${{ steps.install.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - name: ⬇️ install ak ${{ inputs.ak-version }} (sha256-pinned)
+      id: install
+      if: inputs.install == 'true'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        AK_VERSION: ${{ inputs.ak-version }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.ACTION_PATH}/install.ts`);
+          await run({ core, exec, github, context });
+    - name: ▶️ ak ${{ inputs.args }}
+      id: run
+      if: inputs.args != ''
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        AK_URL: ${{ inputs.url }}
+        AK_TOKEN_IN: ${{ inputs.token }}
+        AK_ARGS: ${{ inputs.args }}
+        AK_FORMAT_IN: ${{ inputs.format }}
+        ALLOW_FAILURE: ${{ inputs.allow-failure }}
+        OUTPUT_FILE: ${{ inputs.output-file }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.ACTION_PATH}/run.ts`);
+          await run({ core, exec, github, context });

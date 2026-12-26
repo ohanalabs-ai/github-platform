@@ -1,0 +1,18 @@
+# Self-test fixture (artifact-keeper-selftest): platform-level docker remotes. The plan fixture creates one and
+# changes the other.
+schema_version: 1
+repositories:
+  - key: docker-docker-io-remote
+    name: docker-docker-io-remote
+    format: docker
+    repo_type: remote
+    visibility: private
+    upstream_url: https://registry-1.docker.io
+  - key: docker-ghcr-io-remote
+    renamed_from: ghcr-io-remote   # ours: stripped before ak sees the document
+    name: docker-ghcr-io-remote
+    format: docker
+    repo_type: remote
+    visibility: private
+    upstream_url: https://ghcr.io
+    description: "GitHub Container Registry"

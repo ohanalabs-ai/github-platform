@@ -1,11 +1,11 @@
 # 🧪 actions-typescript-selftest — guards the org rule that ALL action logic is TypeScript run by
 # actions/github-script (no npm dependencies, no Python/bash logic):
 #   1. no Python (*.py / *.pyc) anywhere under actions/
-#   2. the TypeScript self-tests (*.test.ts, node:test + node:assert) pass on github-script's own
+#   2. the TypeScript self-tests (*.test.ts under actions/ and products/, node:test + node:assert) pass on github-script's own
 #      Node 24 runtime — the same runtime that executes the actions (native type stripping)
 #   4. EVERY .github/workflows/*.y?ml publishes a run summary (owner rule 2026-10-13) —
 #      actions/github/workflow-summary-lint (writes its verdict table to this run's summary)
-#   3. every actions/**/action.y?ml PARSES — a manifest GitHub cannot load fails only when a
+#   3. every actions/**/action.y?ml and products/**/action.y?ml PARSES — a manifest GitHub cannot load fails only when a
 #      workflow uses it, after the merge (revoke-token: an unquoted `: ` in its description,
 #      planeodev/planeo-infra run 38457343453). yq (preinstalled on the runner) does the parsing.
 name: 🧪 actions-typescript-selftest
@@ -14,11 +14,13 @@ on:
   pull_request:
     paths:
       - "actions/**"
+      - "products/**"
       - ".github/workflows/**"
   push:
     branches: [main]
     paths:
       - "actions/**"
+      - "products/**"
       - ".github/workflows/**"
 
 permissions:
@@ -53,6 +55,7 @@ jobs:
             const files = [];
             const walk = (d) => { for (const n of readdirSync(d)) { const p = join(d, n); statSync(p).isDirectory() ? walk(p) : (/^action\.ya?ml$/.test(n) && files.push(p)); } };
             walk('actions');
+            walk('products'); // product orchestration actions (e.g. products/devsecops-artifactkeeper/*)
             const bad = [];
             for (const f of files) {
               const r = await exec.getExecOutput('yq', ['e', '.', f], { silent: true, ignoreReturnCode: true });
@@ -75,6 +78,7 @@ jobs:
             const tests = [];
             const walk = (d) => { for (const n of readdirSync(d)) { const p = join(d, n); statSync(p).isDirectory() ? walk(p) : (n.endsWith('.test.ts') && tests.push(p)); } };
             walk('actions');
+            walk('products'); // product orchestration logic (e.g. products/devsecops-artifactkeeper/lib)
             core.info(`node ${process.version}: ${tests.length} test file(s)`);
             const r = tests.length ? await exec.getExecOutput(process.execPath, ['--test', ...tests], { ignoreReturnCode: true }) : { exitCode: 0, stdout: '' };
             const n = (k) => (r.stdout.match(new RegExp(`^ℹ ${k} (\\d+)`, 'm')) || [])[1] || '0';

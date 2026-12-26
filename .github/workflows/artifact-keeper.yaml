@@ -1,0 +1,331 @@
+# 📦 artifact-keeper — Artifact Keeper repositories as code: plan every changed unit, drop the units with no work, then
+# apply the rest per scope (internal before customers), each unit in its own job. Product: products/devsecops-artifactkeeper.
+#
+#   🧭 discover ──► 📋 plan (matrix: one job per changed unit) ─┬─► 🧮 internal  ──► 🚀 apply internal  (matrix) ──┐
+#                                                               └─► 🧮 customers ─────────────────────────────────┴─► 🚀 apply customers (matrix)
+#                                                                                                                    🧾 summary
+# Units: <root>/internal/<format>.yaml (platform-level remotes) and <root>/customers/<domain>.yaml (a customer domain's
+# locals and virtuals), a strict YAML subset; each repository is the shape `ak admin config export` writes (Keeper
+# v1.13.2). `ak` plays the role Terraform plays elsewhere: URL + token, plan, apply. An import never deletes or renames.
+#
+# This reusable takes `keeper-url` and the KEEPER_TOKEN secret and ASSUMES KEEPER IS REACHABLE from a GitHub-hosted
+# runner. It knows nothing about how a network is joined or where a token is stored: a caller whose Keeper sits on a
+# private network repeats this job graph in its own workflow and, in each Keeper job, runs its connectivity and secret
+# actions before the product action (products/devsecops-artifactkeeper/README.md, "client workflow").
+# `keeper-url` empty → offline (discover + validate only); `plan-fixtures-dir` set → plans from fixtures, the apply is
+# simulated (the self-test).
+name: 📦 artifact-keeper
+run-name: "📦 artifact-keeper ${{ inputs.mode }} — ${{ github.event_name }} ${{ github.ref_name }}"
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "plan (any event: plan + PR comment) | apply (the push to the default branch: plan, then the gated apply)"
+        type: string
+        required: false
+        default: plan
+      root:
+        description: "The directory holding internal/, customers/ and schema/"
+        type: string
+        required: false
+        default: artifactkeeper
+      keeper-url:
+        description: "The Keeper instance, reachable from the runner. Empty → offline (discover + validate only)"
+        type: string
+        required: false
+        default: ""
+      environment-name:
+        description: "The Environment every apply job runs in (its required reviewers are the approval)"
+        type: string
+        required: false
+        default: artifact-keeper-production
+      ak-version:
+        description: "The ak CLI release (pinned in actions/build/artifactkeeper/install.ts)"
+        type: string
+        required: false
+        default: "1.12.0"
+      changed-files:
+        description: "Override the changed-file list (newline or whitespace separated); empty → from the event"
+        type: string
+        required: false
+        default: ""
+      plan-fixtures-dir:
+        description: "Self-test only: read <dir>/<scope>/<unit>.plan.json (+ optional .export.json) instead of calling Keeper; the apply is simulated"
+        type: string
+        required: false
+        default: ""
+      comment:
+        description: "Post one sticky PR comment per scope"
+        type: boolean
+        required: false
+        default: true
+    secrets:
+      KEEPER_TOKEN:
+        description: "Keeper admin API token (the config import is admin-only). Not required only so the offline self-test runs without it"
+        required: false
+    outputs:
+      units:
+        description: "JSON array of the units this run planned"
+        value: ${{ jobs.discover.outputs.units }}
+      internal-work:
+        description: "JSON array of the internal units with work"
+        value: ${{ jobs.changes-internal.outputs.matrix }}
+      customers-work:
+        description: "JSON array of the customer units with work"
+        value: ${{ jobs.changes-customers.outputs.matrix }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  PLATFORM_REPO: ohanalabs-ai/github-platform
+  PLATFORM_DIR: .artifactkeeper-platform
+
+jobs:
+  discover:
+    name: 🧭 discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      units: ${{ steps.units.outputs.units }}
+      has-units: ${{ steps.units.outputs.has-units }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: ${{ env.PLATFORM_DIR }}
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            products/devsecops-artifactkeeper
+          persist-credentials: false
+      - name: 🧭 changed files → units
+        id: units
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/discover
+        with:
+          root: ${{ inputs.root }}
+          changed-files: ${{ inputs.changed-files }}
+
+  plan:
+    name: 📋 plan ${{ matrix.scope }} · ${{ matrix.unit }}
+    needs: discover
+    if: needs.discover.outputs.has-units == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.discover.outputs.units) }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: ${{ env.PLATFORM_DIR }}
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            products/devsecops-artifactkeeper
+          persist-credentials: false
+      - name: 📋 plan
+        id: plan
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/plan
+        with:
+          url: ${{ inputs.keeper-url }}
+          token: ${{ secrets.KEEPER_TOKEN }}
+          scope: ${{ matrix.scope }}
+          unit: ${{ matrix.unit }}
+          file: ${{ matrix.file }}
+          out-dir: ${{ runner.temp }}/ak-result
+          plan-fixtures-dir: ${{ inputs.plan-fixtures-dir }}
+          ak-version: ${{ inputs.ak-version }}
+      - name: 📤 plan artifact
+        if: always() && steps.plan.outputs.mode != 'offline'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ak-plan-${{ matrix.scope }}-${{ matrix.unit }}
+          path: ${{ runner.temp }}/ak-result
+          if-no-files-found: ignore
+          retention-days: 14
+
+  changes-internal:
+    name: 🧮 internal — units with work
+    needs: [discover, plan]
+    if: always() && needs.discover.result == 'success' && needs.discover.outputs.has-units == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.changes.outputs.matrix }}
+      has-work: ${{ steps.changes.outputs.has-work }}
+    steps:
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: ${{ env.PLATFORM_DIR }}
+          sparse-checkout: products/devsecops-artifactkeeper
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ak-plan-internal-*
+          path: ak-plans
+          merge-multiple: true
+      - name: 🧮 drop the units with no work
+        id: changes
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/changes
+        with:
+          scope: internal
+          results-dir: ak-plans
+          mode: ${{ inputs.mode }}
+          comment: ${{ inputs.comment }}
+
+  changes-customers:
+    name: 🧮 customers — units with work
+    needs: [discover, plan]
+    if: always() && needs.discover.result == 'success' && needs.discover.outputs.has-units == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.changes.outputs.matrix }}
+      has-work: ${{ steps.changes.outputs.has-work }}
+    steps:
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: ${{ env.PLATFORM_DIR }}
+          sparse-checkout: products/devsecops-artifactkeeper
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ak-plan-customers-*
+          path: ak-plans
+          merge-multiple: true
+      - name: 🧮 drop the units with no work
+        id: changes
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/changes
+        with:
+          scope: customers
+          results-dir: ak-plans
+          mode: ${{ inputs.mode }}
+          comment: ${{ inputs.comment }}
+
+  apply-internal:
+    name: 🚀 apply internal · ${{ matrix.unit }}
+    needs: [changes-internal]
+    if: inputs.mode == 'apply' && needs.changes-internal.result == 'success' && needs.changes-internal.outputs.has-work == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.environment-name }}
+      url: ${{ inputs.keeper-url != '' && format('{0}/repositories', inputs.keeper-url) || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.changes-internal.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: ${{ env.PLATFORM_DIR }}
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            products/devsecops-artifactkeeper
+          persist-credentials: false
+      - name: 🚀 apply
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/apply
+        with:
+          url: ${{ inputs.keeper-url }}
+          token: ${{ secrets.KEEPER_TOKEN }}
+          scope: ${{ matrix.scope }}
+          unit: ${{ matrix.unit }}
+          file: ${{ matrix.file }}
+          out-dir: ${{ runner.temp }}/ak-apply
+          plan-fixtures-dir: ${{ inputs.plan-fixtures-dir }}
+          ak-version: ${{ inputs.ak-version }}
+
+  apply-customers:
+    name: 🚀 apply customers · ${{ matrix.unit }}
+    # customers wait for internal: a customer virtual's members are internal remotes
+    needs: [changes-customers, apply-internal]
+    if: >-
+      always() && inputs.mode == 'apply' && needs.changes-customers.result == 'success'
+      && needs.changes-customers.outputs.has-work == 'true'
+      && (needs.apply-internal.result == 'success' || needs.apply-internal.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.environment-name }}
+      url: ${{ inputs.keeper-url != '' && format('{0}/repositories', inputs.keeper-url) || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.changes-customers.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ${{ env.PLATFORM_REPO }}
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: ${{ env.PLATFORM_DIR }}
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            products/devsecops-artifactkeeper
+          persist-credentials: false
+      - name: 🚀 apply
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/apply
+        with:
+          url: ${{ inputs.keeper-url }}
+          token: ${{ secrets.KEEPER_TOKEN }}
+          scope: ${{ matrix.scope }}
+          unit: ${{ matrix.unit }}
+          file: ${{ matrix.file }}
+          out-dir: ${{ runner.temp }}/ak-apply
+          plan-fixtures-dir: ${{ inputs.plan-fixtures-dir }}
+          ak-version: ${{ inputs.ak-version }}
+
+  summary:
+    name: 🧾 summary
+    needs: [discover, plan, changes-internal, changes-customers, apply-internal, apply-customers]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 🧾 run summary
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          NEEDS: ${{ toJson(needs) }}
+          MODE: ${{ inputs.mode }}
+          SOURCE: ${{ inputs.plan-fixtures-dir != '' && 'fixtures' || inputs.keeper-url != '' && 'live' || 'offline' }}
+        with:
+          script: |
+            const needs = JSON.parse(process.env.NEEDS);
+            const icon = (r) => ({ success: '✅', skipped: '⏭️', failure: '❌', cancelled: '🚫' })[r] || r;
+            const parse = (s) => { try { return JSON.parse(s || '[]'); } catch { return []; } };
+            const units = parse(needs.discover?.outputs?.units);
+            const iw = parse(needs['changes-internal']?.outputs?.matrix), cw = parse(needs['changes-customers']?.outputs?.matrix);
+            await core.summary.addRaw([
+              `## 📦 artifact-keeper — ${process.env.MODE} (${process.env.SOURCE})`, '',
+              `${units.length} unit(s) planned · internal with work: ${iw.map((u) => u.unit).join(', ') || 'none'} · customers with work: ${cw.map((u) => u.unit).join(', ') || 'none'}`, '',
+              '| job | result |', '|---|---|', ...Object.entries(needs).map(([job, n]) => `| ${job} | ${icon(n.result)} ${n.result} |`), '',
+            ].join('\n')).write();
+            if (Object.values(needs).some((n) => n.result === 'failure')) core.setFailed('a job failed — see above');

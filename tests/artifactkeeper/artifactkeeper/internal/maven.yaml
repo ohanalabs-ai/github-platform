@@ -1,0 +1,15 @@
+# Self-test fixture: maven remotes, unchanged (dropped from the apply matrix).
+schema_version: 1
+repositories:
+  - key: maven-apache-org-remote
+    name: maven-apache-org-remote
+    format: maven
+    repo_type: remote
+    visibility: private
+    upstream_url: https://repo.maven.apache.org/maven2
+  - key: maven-gradle-org-remote
+    name: maven-gradle-org-remote
+    format: maven
+    repo_type: remote
+    visibility: private
+    upstream_url: https://plugins.gradle.org/m2

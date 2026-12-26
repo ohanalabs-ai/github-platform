@@ -39,3 +39,7 @@ paths:
   .github/workflows/helm-chart-cicd.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # artifact-keeper.yaml (devsecops-artifactkeeper) checks out actions/build/artifactkeeper the same way.
+  .github/workflows/artifact-keeper.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'

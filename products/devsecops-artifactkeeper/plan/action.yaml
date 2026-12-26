@@ -1,0 +1,144 @@
+# 📋 devsecops-artifactkeeper plan — ONE unit: its YAML → the import document (JSON; `renamed_from` and `naming`
+# stripped) → `ak admin config plan` → for the repositories it changes, `ak admin config export` (the plan names
+# fields only; the export gives their current values) → <out-dir>/<scope>__<unit>.json (the result the changes
+# action reads) + <scope>__<unit>.md (the unit's report fragment) + the run summary.
+# Knows only `url` + `token`: it assumes Keeper is reachable. `ak` is installed and run by the capability
+# actions/build/artifactkeeper (its install.ts / run.ts, loaded relative to this action, so the platform can be
+# checked out anywhere). Modes: url set → live · plan-fixtures-dir set → fixtures (no Keeper call) · neither → offline.
+name: 📋 artifact-keeper plan
+description: "Plan one Artifact Keeper unit (ak admin config plan + export of the changed repositories); result file, report fragment, run summary"
+inputs:
+  url:
+    description: "The Keeper instance URL. Empty (and no plan-fixtures-dir) → offline: the unit is validated, not planned"
+    required: false
+    default: ""
+  token:
+    description: "The Keeper admin API token (the config import is admin-only). Masked; never printed or put on argv"
+    required: false
+    default: ""
+  scope:
+    description: "internal | customers (from the discover units)"
+    required: true
+  unit:
+    description: "The unit name (from the discover units)"
+    required: true
+  file:
+    description: "The unit file (from the discover units)"
+    required: true
+  out-dir:
+    description: "Receives <scope>__<unit>.json and .md (upload it as the job's plan artifact)"
+    required: false
+    default: ak-plan
+  plan-fixtures-dir:
+    description: "Self-test only: read <dir>/<scope>/<unit>.plan.json (and the optional .export.json) instead of calling Keeper"
+    required: false
+    default: ""
+  ak-version:
+    description: "The ak CLI release (pinned in actions/build/artifactkeeper/install.ts)"
+    required: false
+    default: "1.12.0"
+outputs:
+  mode:
+    description: "live | fixtures | offline"
+    value: ${{ steps.prep.outputs.mode }}
+  has-work:
+    description: "true when the plan creates or changes at least one repository"
+    value: ${{ steps.record.outputs.has-work }}
+  applicable:
+    description: "true when Keeper can apply the plan"
+    value: ${{ steps.record.outputs.applicable }}
+  result-file:
+    description: "Path of <scope>__<unit>.json"
+    value: ${{ steps.record.outputs.result-file }}
+runs:
+  using: composite
+  steps:
+    - name: 📄 ${{ inputs.scope }} · ${{ inputs.unit }} → import document
+      id: prep
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        SCOPE: ${{ inputs.scope }}
+        UNIT_NAME: ${{ inputs.unit }}
+        UNIT_FILE: ${{ inputs.file }}
+        AK_URL: ${{ inputs.url }}
+        TOKEN_SET: ${{ inputs.token != '' }}
+        PLAN_FIXTURES_DIR: ${{ inputs.plan-fixtures-dir }}
+      with:
+        script: |
+          const { prepare } = await import(`${process.env.LIB}/plan.ts`);
+          await prepare({ core, exec, github, context });
+    - name: ⬇️ install ak ${{ inputs.ak-version }} (sha256-pinned)
+      if: steps.prep.outputs.mode == 'live'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../../../actions/build/artifactkeeper
+        AK_VERSION: ${{ inputs.ak-version }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/install.ts`);
+          await run({ core, exec, github, context });
+    - name: 📋 ak admin config plan
+      id: akplan
+      if: steps.prep.outputs.mode == 'live'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../../../actions/build/artifactkeeper
+        AK_URL: ${{ inputs.url }}
+        AK_TOKEN_IN: ${{ inputs.token }}
+        AK_ARGS: ${{ steps.prep.outputs.plan-args }}
+        AK_FORMAT_IN: json
+        ALLOW_FAILURE: "true" # ak exits 7 when the plan is not applicable: record reports it and fails the unit
+        OUTPUT_FILE: ${{ steps.prep.outputs.plan-file }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });
+    - name: 🔎 repositories the plan changes
+      id: exp
+      if: steps.prep.outputs.mode == 'live'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        PLAN_FILE: ${{ steps.akplan.outputs.output-file }}
+        EXPORT_FILE: ${{ steps.prep.outputs.export-file }}
+      with:
+        script: |
+          const { exportArgs } = await import(`${process.env.LIB}/plan.ts`);
+          await exportArgs({ core, exec, github, context });
+    - name: 📤 ak admin config export (their current values)
+      id: akexport
+      if: steps.prep.outputs.mode == 'live' && steps.exp.outputs.export-args != ''
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../../../actions/build/artifactkeeper
+        AK_URL: ${{ inputs.url }}
+        AK_TOKEN_IN: ${{ inputs.token }}
+        AK_ARGS: ${{ steps.exp.outputs.export-args }}
+        AK_FORMAT_IN: json
+        ALLOW_FAILURE: "true" # without the export the report lists changed field names only
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });
+    - name: 🧾 plan result + report fragment
+      id: record
+      if: steps.prep.outputs.mode != 'offline'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        SCOPE: ${{ inputs.scope }}
+        UNIT_NAME: ${{ inputs.unit }}
+        UNIT_FILE: ${{ inputs.file }}
+        DOCUMENT: ${{ steps.prep.outputs.document }}
+        PLAN_FIXTURES_DIR: ${{ inputs.plan-fixtures-dir }}
+        PLAN_FILE: ${{ steps.akplan.outputs.output-file }}
+        EXIT_CODE: ${{ steps.akplan.outputs.exit-code }}
+        EXPORT_FILE: ${{ steps.prep.outputs.export-file }}
+        EXPORT_EXIT_CODE: ${{ steps.akexport.outputs.exit-code }}
+        OUT_DIR: ${{ inputs.out-dir }}
+        STAGE: plan
+      with:
+        script: |
+          const { default: record } = await import(`${process.env.LIB}/plan.ts`);
+          await record({ core, exec, github, context });

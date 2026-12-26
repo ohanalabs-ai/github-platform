@@ -1,0 +1,43 @@
+# 🧭 devsecops-artifactkeeper discover — changed unit files → the units this run plans, each validated offline
+# (strict YAML subset, Keeper's ConfigRepository fields, the naming rule <format>-<domain>-<level>, scope rules,
+# keys defined once). No Keeper call. Logic: ../lib/discover.ts. See ../README.md.
+name: 🧭 artifact-keeper discover
+description: "Changed Artifact Keeper unit files → units [{scope, unit, file}], validated offline; run summary"
+inputs:
+  root:
+    description: "The directory holding internal/ and customers/ (and schema/: a change there plans every unit)"
+    required: false
+    default: artifactkeeper
+  changed-files:
+    description: "Override the changed-file list (newline or whitespace separated); empty → from the event (PR files, push compare)"
+    required: false
+    default: ""
+  github-token:
+    description: "Only used to list a PR's files or compare a push"
+    required: false
+    default: ${{ github.token }}
+outputs:
+  units:
+    description: "JSON array of {scope, unit, file}, internal first"
+    value: ${{ steps.discover.outputs.units }}
+  count:
+    description: "How many units"
+    value: ${{ steps.discover.outputs.count }}
+  has-units:
+    description: "true when at least one unit changed"
+    value: ${{ steps.discover.outputs.has-units }}
+runs:
+  using: composite
+  steps:
+    - name: 🧭 changed files → units (validated offline)
+      id: discover
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        ROOT: ${{ inputs.root }}
+        CHANGED_FILES: ${{ inputs.changed-files }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const { default: run } = await import(`${process.env.LIB}/discover.ts`);
+          await run({ core, exec, github, context });
