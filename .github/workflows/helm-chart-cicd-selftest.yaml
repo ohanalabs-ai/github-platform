@@ -1,0 +1,86 @@
+# 🧪 End-to-end self-test of the reusable helm-chart-cicd.yaml (products/devsecops-kubernetes) on THIS repo's pull
+# requests, as a caller uses it (`uses: ./.github/workflows/helm-chart-cicd.yaml`), with the fixture chart
+# tests/helm/fixture-chart:
+#   PR opened / pushed → the real pipeline: pinned helm → lint → package 0.1.0-pr.<N>.<sha7> → template → push to
+#                        oci://ghcr.io/ohanalabs-ai/charts/pr/<N>/helm-chart-cicd-selftest → helm pull round trip →
+#                        GitHub attestation (this repo is public) → sticky comment; the verdict job checks the outputs.
+#   PR closed          → pr-delete removes that package (the run's summary says what was deleted).
+# Pull requests only: a push to main would publish a permanent selftest version. The unit tests (node:test) run in
+# actions-typescript-selftest.yaml.
+name: 🧪 helm-chart-cicd-selftest
+run-name: "🧪 helm-chart-cicd self-test — PR ${{ github.event.pull_request.number }} ${{ github.event.action }}"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - ".github/workflows/helm-chart-cicd.yaml"
+      - ".github/workflows/helm-chart-cicd-selftest.yaml"
+      - "actions/helm/**"
+      - "actions/kubernetes/manifest-check/install.ts"
+      - "tests/helm/**"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: 🚨 actionlint
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: ⚙️ actionlint (the reusable workflow + this one)
+        run: docker run --rm -v "$PWD":/repo --workdir /repo rhysd/actionlint:1.7.12 -color .github/workflows/helm-chart-cicd.yaml .github/workflows/helm-chart-cicd-selftest.yaml
+
+  chart:
+    name: ⎈ chart
+    uses: ./.github/workflows/helm-chart-cicd.yaml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+      pull-requests: write
+    with:
+      chart-path: tests/helm/fixture-chart
+      lint-strict: true
+
+  verdict:
+    name: 🧾 verdict
+    needs: [chart]
+    if: always() && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: the PR build published a SemVer PR version, a digest and a matching reference
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          RESULT: ${{ needs.chart.result }}
+          NAME: ${{ needs.chart.outputs.chart_name }}
+          VERSION: ${{ needs.chart.outputs.chart_version }}
+          REF: ${{ needs.chart.outputs.chart_ref }}
+          DIGEST: ${{ needs.chart.outputs.chart_digest }}
+          SUBJECT: ${{ needs.chart.outputs.chart_subject }}
+          TGZ: ${{ needs.chart.outputs.chart_tgz_sha256 }}
+          PR: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const e = process.env;
+            const want = new RegExp(`^0\\.1\\.0-pr\\.${e.PR}\\.g?[0-9a-f]{7}$`);
+            const checks = [
+              ['job result', e.RESULT === 'success', e.RESULT],
+              ['chart name', e.NAME === 'helm-chart-cicd-selftest', e.NAME],
+              ['version 0.1.0-pr.<N>.<sha7>', want.test(e.VERSION || ''), e.VERSION],
+              ['reference', e.REF === `oci://ghcr.io/ohanalabs-ai/charts/pr/${e.PR}/helm-chart-cicd-selftest:${e.VERSION}`, e.REF],
+              ['digest', /^sha256:[0-9a-f]{64}$/.test(e.DIGEST || ''), e.DIGEST],
+              ['subject', e.SUBJECT === `ghcr.io/ohanalabs-ai/charts/pr/${e.PR}/helm-chart-cicd-selftest@${e.DIGEST}`, e.SUBJECT],
+              ['.tgz sha256', /^[0-9a-f]{64}$/.test(e.TGZ || ''), e.TGZ],
+            ];
+            const bad = checks.filter((c) => !c[1]);
+            await core.summary.addRaw(['## 🧾 helm-chart-cicd selftest', '', '| Check | OK | Value |', '|---|---|---|',
+              ...checks.map(([n, ok, v]) => `| ${n} | ${ok ? '✅' : '❌'} | \`${v || '—'}\` |`), '',
+              bad.length ? `**❌ ${bad.map((c) => c[0]).join(' · ')}**` : '**✅ selftest passed**', ''].join('\n'), true).write();
+            if (bad.length) core.setFailed(`failed: ${bad.map((c) => c[0]).join(', ')}`);

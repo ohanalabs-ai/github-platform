@@ -1,0 +1,8 @@
+# Fixture of helm-chart-cicd-selftest.yaml: the smallest chart the reusable must lint, package, render,
+# push (as a PR package), round-trip, attest and — when the PR closes — delete.
+apiVersion: v2
+name: helm-chart-cicd-selftest
+description: Self-test fixture of ohanalabs-ai/github-platform helm-chart-cicd.yaml (not for use)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
