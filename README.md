@@ -21,6 +21,27 @@ Each reusable workflow has its own usage doc under `products/`:
 - [`products/devsecops-test/`](products/devsecops-test/README.md) — test results + code coverage for any dockerized test run: [`actions/test/junit-report`](actions/test/junit-report/README.md) (JUnit XML / TAP, incl. Kyverno Chainsaw `JUNIT-*`) and [`actions/test/coverage-report`](actions/test/coverage-report/README.md) (Cobertura / JaCoCo / LCOV / Go) — job summary, sticky PR comment, check run, artifact, outputs; the rewrite of the old `docker-compose-devsecops-test-workflow.yaml`; the reusable [`docker-compose-test.yaml`](.github/workflows/docker-compose-test.yaml) runs a caller's `docker-compose-tests.yaml` phases and reports them
 - [`products/devsecops-engram-analyzer/`](products/devsecops-engram-analyzer/README.md) — `engram-analyzer-conformance.yaml`: **does this analyzer image keep contract `engram-analyzer/v1`?** — on the built image by digest: Alpine base (pinned `tag@sha256`), non-root `USER`, absolute exec-form `ENTRYPOINT`, `/engram/analyzer.yaml` + its `manifest-digest` label, busybox staging tools, then the sandboxed contract run (`--network none --read-only --cap-drop ALL --user 65532:65532`, `/repo` and a relocated `REPO_ROOT`, one schema-valid sub-graph, exit 0/1, exit 2 without `REPO_NODE_ID`) or the grpc profile; per-analyzer `enforce`/`report` list; TypeScript under [`actions/engram/analyzer-conformance/`](actions/engram/analyzer-conformance/)
 
+## Authoring rule
+
+How actions, products and callers divide the work (from the PR 94 review, 2026-12-25):
+
+1. **Capability actions** (`actions/<category>/<name>`) take only their own inputs — a URL, a token, files — and assume
+   what they talk to is reachable. They never join a network or read a secret store. Example:
+   [`actions/build/artifactkeeper`](actions/build/artifactkeeper/) (`url`, `token`, `args`).
+2. **Products** (`products/<name>`: product actions and the reusable workflow) **orchestrate capabilities**. They also
+   take inputs only, so they too know nothing of how the service is reached or where its token is stored. Example:
+   [`products/devsecops-artifactkeeper`](products/devsecops-artifactkeeper/README.md).
+3. **Connectivity and secrets are separate actions**, generic and reusable by any product:
+   [`actions/network/tailscale/connect`](actions/network/tailscale/connect/),
+   [`actions/secrets/vault/fetch-secrets`](actions/secrets/vault/fetch-secrets/).
+4. **The client workflow composes them** for its own needs: in each job that reaches a private service it runs the
+   connectivity action, then the secrets action, then the product action with `url` + the token from the env. A
+   reusable workflow cannot take steps from its caller, so such a client repeats the product's short job graph; the
+   logic stays in the product actions.
+
+All logic is TypeScript loaded by `actions/github-script` (no npm dependencies, no bash or Python logic), with
+`*.test.ts` beside it, run by `actions-typescript-selftest` over `actions/` and `products/`.
+
 Composite actions this repo's workflows are built from live under [`actions/`](actions/README.md) (`actions/<category>/<name>/action.yaml`); the older standalone library is `ohanalabs-ai/actions` — see that README for the consolidation target.
 
 ## Reusable workflow: `docker-multiarch-cicd`
