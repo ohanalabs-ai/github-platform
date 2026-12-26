@@ -1,17 +1,17 @@
 # 📦 artifactkeeper
 
-Install the Artifact Keeper CLI (`ak`) and run **one** `ak` command against an instance. Used by
-[`artifact-keeper.yaml`](../../../.github/workflows/artifact-keeper.yaml) ([devsecops-artifactkeeper](../../../products/devsecops-artifactkeeper/README.md));
-usable on its own for any `ak` command.
+A **capability**: install the Artifact Keeper CLI (`ak`) and run **one** `ak` command against an instance. It takes
+`url`, `token` and `args`, and assumes the instance is reachable from the runner. How the runner reaches the instance
+and where the token comes from are the caller's business (see the [authoring rule](../../../README.md#authoring-rule)).
+
+Used by [devsecops-artifactkeeper](../../../products/devsecops-artifactkeeper/README.md), and usable on its own for
+any `ak` command:
 
 ```yaml
-- uses: ./.artifactkeeper-platform/actions/build/artifactkeeper/connect   # tailnet + the token from Vault
-  id: connect
-  with: { vault-addr: …, vault-jwt-audience: …, vault-role: …, token-vault-path: …, tailscale-oauth-client-id: …, tailscale-oauth-secret: … }
-- uses: ./.artifactkeeper-platform/actions/build/artifactkeeper
+- uses: ./.platform/actions/build/artifactkeeper
   with:
-    url: https://artifactkeeper.platform.planeo.dev
-    token: ${{ steps.connect.outputs.token }}
+    url: https://artifactkeeper.example.com
+    token: ${{ secrets.KEEPER_TOKEN }}
     args: '["repo","list"]'          # any ak command, as a JSON array — never a shell string
 ```
 
@@ -34,7 +34,7 @@ Outputs: `exit-code`, `output-file`, `version`.
   reviewed edit of `PINS`, with the digests from `gh release view vX.Y.Z -R artifact-keeper/artifact-keeper-cli --json assets`.
 - **`run.ts`** runs `ak` with `AK_NO_INPUT=1` (never prompts; destructive commands then need `--yes`), `AK_COLOR=never`,
   and the action's raw `INPUT_*` variables removed from its environment.
-- **`connect/`** joins the tailnet (the Tailscale OAuth client, which works on `pull_request` runs, or the secretless
-  federated identity, `refs/heads/*` only) and reads the token from Vault with `hashicorp/vault-action` (JWT role).
-- **`document.ts` · `discover.ts` · `plan.ts` · `aggregate.ts`** are the reusable workflow's logic; tests in
-  `document.test.ts` and `pipeline.test.ts` (`node --test`, run by `actions-typescript-selftest`).
+- Tests: `artifactkeeper.test.ts` (`node --test`, run by `actions-typescript-selftest`).
+
+The product actions load `install.ts` and `run.ts` relative to their own path (the relative-import pattern of the
+actions that load a sibling `../lib`), so the capability has one implementation whether it is used directly or through the product.

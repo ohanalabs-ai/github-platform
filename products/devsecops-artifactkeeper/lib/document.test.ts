@@ -4,7 +4,8 @@ import { check, crossFileDuplicates, domainMatchesHost, parseKey, toDocument } f
 import type { UnitFile } from "./types.ts";
 
 const errors = (f: ReturnType<typeof check>) => f.filter((x) => x.level === "error");
-const remote = (key: string, format: string, upstream_url: string) => ({ key, format, repo_type: "remote", upstream_url });
+const remote = (key: string, format: string, upstream_url: string) => ({ key, name: key, format, repo_type: "remote", visibility: "private", upstream_url });
+const repo = (key: string, format: string, repo_type: string, extra: Record<string, unknown> = {}) => ({ key, name: key, format, repo_type, visibility: "private", ...extra });
 
 test("parseKey splits <format>-<domain>-<level>", () => {
   assert.deepEqual(parseKey("docker-planeo-dev-local", "docker"), { domain: "planeo-dev", level: "local" });
@@ -64,26 +65,21 @@ test("customers: locals and virtuals of this domain; members are remotes or this
   const doc: UnitFile = {
     schema_version: 1,
     repositories: [
-      { key: "docker-ohanalabs-ai-local", format: "docker", repo_type: "local" },
-      { key: "maven-ohanalabs-ai-local", format: "maven", repo_type: "local" },
-      {
-        key: "maven-ohanalabs-ai-virtual",
-        format: "maven",
-        repo_type: "virtual",
-        members: [{ key: "maven-apache-org-remote", priority: 1 }, { key: "maven-ohanalabs-ai-local", priority: 2 }],
-      },
+      repo("docker-ohanalabs-ai-local", "docker", "local"),
+      repo("maven-ohanalabs-ai-local", "maven", "local"),
+      repo("maven-ohanalabs-ai-virtual", "maven", "virtual", { members: [{ key: "maven-apache-org-remote", priority: 1 }, { key: "maven-ohanalabs-ai-local", priority: 2 }] }),
     ],
   };
   assert.deepEqual(check("customers", "ohanalabs.ai", doc), []);
-  doc.repositories[2].members!.push({ key: "maven-planeo-dev-local", priority: 3 });
+  (doc.repositories[2].members as { key: string; priority: number }[]).push({ key: "maven-planeo-dev-local", priority: 3 });
   assert.match(errors(check("customers", "ohanalabs.ai", doc))[0].message, /another customer's local/);
 });
 
 test("scope rules: no remote in customers, no local in internal, a file's format", () => {
   assert.match(errors(check("customers", "planeo.dev", { schema_version: 1, repositories: [remote("docker-ghcr-io-remote", "docker", "https://ghcr.io")] }))[0].message, /customers\/ holds locals and virtuals only/);
-  assert.match(errors(check("internal", "docker", { schema_version: 1, repositories: [{ key: "docker-planeo-dev-local", format: "docker", repo_type: "local" }] }))[0].message, /internal\/ holds remotes only/);
-  assert.match(errors(check("internal", "npm", { schema_version: 1, repositories: [remote("docker-ghcr-io-remote", "docker", "https://ghcr.io")] }))[0].message, /does not belong in internal\/npm.json/);
-  assert.match(errors(check("customers", "planeo.dev", { schema_version: 1, repositories: [{ key: "docker-ohanalabs-ai-local", format: "docker", repo_type: "local" }] }))[0].message, /not this file's customer planeo-dev/);
+  assert.match(errors(check("internal", "docker", { schema_version: 1, repositories: [repo("docker-planeo-dev-local", "docker", "local")] }))[0].message, /internal\/ holds remotes only/);
+  assert.match(errors(check("internal", "npm", { schema_version: 1, repositories: [remote("docker-ghcr-io-remote", "docker", "https://ghcr.io")] }))[0].message, /does not belong in internal\/npm.yaml/);
+  assert.match(errors(check("customers", "planeo.dev", { schema_version: 1, repositories: [repo("docker-ohanalabs-ai-local", "docker", "local")] }))[0].message, /not this file's customer planeo-dev/);
 });
 
 test("file-level errors: schema_version, repositories, duplicates", () => {
@@ -101,5 +97,31 @@ test("file-level errors: schema_version, repositories, duplicates", () => {
 
 test("toDocument strips our own fields and nothing else", () => {
   const out = toDocument({ schema_version: 1, repositories: [{ ...remote("docker-ghcr-io-remote", "docker", "https://ghcr.io"), renamed_from: "ghcr-io-remote", naming: "legacy", cache_ttl_seconds: 60 }] });
-  assert.deepEqual(out, { schema_version: 1, repositories: [{ key: "docker-ghcr-io-remote", format: "docker", repo_type: "remote", upstream_url: "https://ghcr.io", cache_ttl_seconds: 60 }] });
+  assert.deepEqual(out, { schema_version: 1, repositories: [{ ...remote("docker-ghcr-io-remote", "docker", "https://ghcr.io"), cache_ttl_seconds: 60 }] });
+});
+
+test("fields: ConfigRepository denies unknown fields; name and visibility are required", () => {
+  const bad = { ...remote("docker-ghcr-io-remote", "docker", "https://ghcr.io"), cache_ttl: 60 };
+  assert.match(errors(check("internal", "docker", { schema_version: 1, repositories: [bad] }))[0].message, /unknown field `cache_ttl`/);
+  const { name: _n, visibility: _v, ...bare } = remote("docker-ghcr-io-remote", "docker", "https://ghcr.io");
+  const msgs = errors(check("internal", "docker", { schema_version: 1, repositories: [bare as never] })).map((f) => f.message);
+  assert.ok(msgs.some((m) => /`name` is required/.test(m)) && msgs.some((m) => /`visibility` is required/.test(m)), msgs.join("; "));
+  const every = Object.fromEntries(["description", "quota_bytes", "routing_rules", "upstream_auth", "npm_scope_policy", "renamed_from", "naming"].map((f) => [f, f === "naming" ? "legacy" : "x"]));
+  assert.deepEqual(errors(check("internal", "docker", { schema_version: 1, repositories: [{ ...remote("docker-ghcr-io-remote", "docker", "https://ghcr.io"), ...every }] })), []);
+});
+
+test("fields: the document's top level and the members' shape", () => {
+  const r = remote("docker-ghcr-io-remote", "docker", "https://ghcr.io");
+  assert.deepEqual(errors(check("internal", "docker", { schema_version: 1, exported_at: "2026-12-25T00:00:00Z", producer: "ak", repositories: [r] })), []);
+  assert.match(errors(check("internal", "docker", { schema_version: 1, repositories: [r], extra: 1 } as never))[0].message, /unknown top-level field `extra`/);
+  const v = repo("maven-planeo-dev-virtual", "maven", "virtual", { members: [{ key: "maven-apache-org-remote", priority: "1" }, { key: "maven-planeo-dev-local", weight: 2 }] });
+  const msgs = errors(check("customers", "planeo.dev", { schema_version: 1, repositories: [v as never] })).map((f) => f.message);
+  assert.ok(msgs.some((m) => /priority must be an integer/.test(m)), msgs.join("; "));
+  assert.ok(msgs.some((m) => /unknown field `weight`/.test(m)), msgs.join("; "));
+});
+
+test("naming findings are tagged, so ops export can mark only those legacy", () => {
+  const f = check("internal", "docker", { schema_version: 1, repositories: [remote("docker-io-remote", "docker", "https://registry-1.docker.io")] });
+  assert.ok(f.length && f.every((x) => x.naming));
+  assert.ok(!check("internal", "docker", { schema_version: 1, repositories: [{ ...remote("docker-docker-io-remote", "docker", "https://registry-1.docker.io"), bogus: 1 }] })[0].naming);
 });

@@ -1,0 +1,1 @@
+{"schema_version":1,"repositories":[{"key":"docker-ghcr-io-remote","name":"docker-ghcr-io-remote","format":"docker","repo_type":"remote","visibility":"private","upstream_url":"https://ghcr.io","description":"ghcr"}]}

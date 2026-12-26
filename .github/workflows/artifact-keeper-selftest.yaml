@@ -1,7 +1,19 @@
-# 🧪 artifact-keeper-selftest — the reusable artifact-keeper.yaml end to end, OFFLINE: fixture units under
-# tests/artifactkeeper/artifactkeeper and fixture plans under tests/artifactkeeper/plans (no tailnet, no Vault, no Keeper).
+# 🧪 artifact-keeper-selftest — the reusable artifact-keeper.yaml end to end, OFFLINE: fixture units (YAML) under
+# tests/artifactkeeper/artifactkeeper and fixture plans under tests/artifactkeeper/plans. No Keeper is called.
 # Proves the two dynamic matrices: 4 units planned → the no-work units (internal/maven, customers/ohanalabs.ai) dropped →
 # apply internal [docker] then apply customers [planeo.dev] (simulated), and the legacy key downgraded to a warning.
+#
+# ── Pointing it at a real Keeper ─────────────────────────────────────────────────────────────────────────────────
+# Everything this test depends on is in the `with:` block below; nothing is hidden in the reusable.
+#   keeper-url: ""                 → offline. Set it to an instance the runner can reach (e.g.
+#                                    https://artifactkeeper.platform.planeo.dev) and clear plan-fixtures-dir.
+#   secrets: KEEPER_TOKEN          → the instance's admin API token (pass it explicitly; `secrets: inherit` does not
+#                                    cross orgs).
+#   plan-fixtures-dir              → set: plans are read from fixtures and the apply is simulated; clear it to plan live.
+# A Keeper on a private network is not reachable from this reusable: a CLIENT workflow repeats the job graph and runs,
+# in each Keeper job, its connectivity and secret actions first (actions/network/tailscale/connect, then
+# actions/secrets/vault/fetch-secrets → env AK_TOKEN), then the product action with `url` + `token: ${{ env.AK_TOKEN }}`.
+# See products/devsecops-artifactkeeper/README.md, "client workflow".
 name: 🧪 artifact-keeper-selftest
 run-name: "🧪 artifact-keeper selftest — ${{ github.event_name }} ${{ github.ref_name }}"
 
@@ -10,18 +22,19 @@ on:
     paths:
       - ".github/workflows/artifact-keeper*.yaml"
       - "actions/build/artifactkeeper/**"
+      - "products/devsecops-artifactkeeper/**"
       - "tests/artifactkeeper/**"
   push:
     branches: [main]
     paths:
       - ".github/workflows/artifact-keeper*.yaml"
       - "actions/build/artifactkeeper/**"
+      - "products/devsecops-artifactkeeper/**"
       - "tests/artifactkeeper/**"
   workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write
   pull-requests: write
 
 concurrency:
@@ -32,14 +45,19 @@ jobs:
   keeper:
     name: 📦 artifact-keeper (fixtures)
     uses: ./.github/workflows/artifact-keeper.yaml
+    # secrets:
+    #   KEEPER_TOKEN: ${{ secrets.KEEPER_TOKEN }}   # live only (with keeper-url set and plan-fixtures-dir cleared)
     with:
       mode: apply
+      keeper-url: ""                                # empty = no Keeper; the fixtures below stand in for it
+      plan-fixtures-dir: tests/artifactkeeper/plans # <scope>/<unit>.plan.json (+ optional .export.json)
       root: tests/artifactkeeper/artifactkeeper
-      plan-fixtures-dir: tests/artifactkeeper/plans
       # every fixture unit, whatever this event changed (a PR touching only actions/ still exercises all four)
-      changed-files: >-
-        tests/artifactkeeper/artifactkeeper/internal/docker.json tests/artifactkeeper/artifactkeeper/internal/maven.json
-        tests/artifactkeeper/artifactkeeper/customers/planeo.dev.json tests/artifactkeeper/artifactkeeper/customers/ohanalabs.ai.json
+      changed-files: |
+        tests/artifactkeeper/artifactkeeper/internal/docker.yaml
+        tests/artifactkeeper/artifactkeeper/internal/maven.yaml
+        tests/artifactkeeper/artifactkeeper/customers/planeo.dev.yaml
+        tests/artifactkeeper/artifactkeeper/customers/ohanalabs.ai.yaml
       environment-name: artifact-keeper-selftest
       comment: false
 

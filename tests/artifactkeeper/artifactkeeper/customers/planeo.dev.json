@@ -1,7 +1,0 @@
-{
-  "schema_version": 1,
-  "repositories": [
-    { "key": "docker-planeo-dev-local", "name": "docker-planeo-dev-local", "format": "docker", "repo_type": "local", "visibility": "private" },
-    { "key": "planeo-platform", "name": "planeo-platform", "format": "docker", "repo_type": "local", "visibility": "private", "naming": "legacy" }
-  ]
-}

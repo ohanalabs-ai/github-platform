@@ -1,6 +1,6 @@
 # 📦 artifactkeeper — install the pinned Artifact Keeper CLI (`ak`) and run ONE `ak` command against an instance.
-# The instance is offered like Vault: the caller joins the tailnet (actions/network/tailscale/join), reads the token
-# from Vault (hashicorp/vault-action), then passes `url` + `token` here. `args` is any `ak` command as a JSON array.
+# A capability: it knows only its own inputs (`url`, `token`, `args`) and assumes the instance is reachable. How the
+# runner reaches Keeper and where the token comes from belong to the caller (see the top README's authoring rule).
 # Logic: install.ts + run.ts (TypeScript through actions/github-script). See README.md.
 name: 📦 artifactkeeper
 description: "Install the pinned ak CLI (sha256-checked) and run one ak command (JSON array of args) against an Artifact Keeper instance"

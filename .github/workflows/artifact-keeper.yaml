@@ -4,12 +4,16 @@
 #   🧭 discover ──► 📋 plan (matrix: one job per changed unit) ─┬─► 🧮 internal  ──► 🚀 apply internal  (matrix) ──┐
 #                                                               └─► 🧮 customers ─────────────────────────────────┴─► 🚀 apply customers (matrix)
 #                                                                                                                    🧾 summary
-# Units: <root>/internal/<format>.json (platform-level remotes) and <root>/customers/<domain>.json (a customer domain's
-# locals and virtuals); each file's `repositories` is the shape `ak admin config export` writes (Keeper v1.13.2).
-# `ak` plays the role Terraform plays elsewhere: URL + token, plan, apply. An import never deletes or renames; those
-# are the ops dispatch's (a later PR). Keeper is tailnet-only: every live job joins the tailnet and reads Keeper's
-# token from Vault (actions/build/artifactkeeper/connect). With `keeper-url` empty the run is offline (discover +
-# validate only); with `plan-fixtures-dir` set, plans are read from fixtures and the apply is simulated (the self-test).
+# Units: <root>/internal/<format>.yaml (platform-level remotes) and <root>/customers/<domain>.yaml (a customer domain's
+# locals and virtuals), a strict YAML subset; each repository is the shape `ak admin config export` writes (Keeper
+# v1.13.2). `ak` plays the role Terraform plays elsewhere: URL + token, plan, apply. An import never deletes or renames.
+#
+# This reusable takes `keeper-url` and the KEEPER_TOKEN secret and ASSUMES KEEPER IS REACHABLE from a GitHub-hosted
+# runner. It knows nothing about how a network is joined or where a token is stored: a caller whose Keeper sits on a
+# private network repeats this job graph in its own workflow and, in each Keeper job, runs its connectivity and secret
+# actions before the product action (products/devsecops-artifactkeeper/README.md, "client workflow").
+# `keeper-url` empty → offline (discover + validate only); `plan-fixtures-dir` set → plans from fixtures, the apply is
+# simulated (the self-test).
 name: 📦 artifact-keeper
 run-name: "📦 artifact-keeper ${{ inputs.mode }} — ${{ github.event_name }} ${{ github.ref_name }}"
 
@@ -27,60 +31,10 @@ on:
         required: false
         default: artifactkeeper
       keeper-url:
-        description: "The Keeper instance. Empty → offline (discover + validate only)"
+        description: "The Keeper instance, reachable from the runner. Empty → offline (discover + validate only)"
         type: string
         required: false
         default: ""
-      vault-addr:
-        description: "Vault URL (tailnet-only)"
-        type: string
-        required: false
-        default: ""
-      vault-jwt-path:
-        description: "Vault JWT auth mount"
-        type: string
-        required: false
-        default: jwt
-      vault-jwt-audience:
-        description: "The audience the Vault roles bind"
-        type: string
-        required: false
-        default: ""
-      vault-role-plan:
-        description: "The Vault role the plan jobs log in with"
-        type: string
-        required: false
-        default: ""
-      vault-role-apply:
-        description: "The Vault role the apply jobs log in with (bind it to the default branch + the Environment)"
-        type: string
-        required: false
-        default: ""
-      token-vault-path:
-        description: "KV path of Keeper's admin API token (the config import is admin-only)"
-        type: string
-        required: false
-        default: ""
-      token-vault-key:
-        description: "Key of the token at token-vault-path"
-        type: string
-        required: false
-        default: api_token
-      tailscale-federated-client-id:
-        description: "Secretless tailnet join: vars.TS_FEDERATED_CLIENT_ID (refs/heads/* only). The TS_OAUTH_* secrets win when passed"
-        type: string
-        required: false
-        default: ""
-      tailscale-audience:
-        description: "vars.TS_FEDERATED_AUDIENCE"
-        type: string
-        required: false
-        default: ""
-      tailscale-tags:
-        description: "Tailnet node tags"
-        type: string
-        required: false
-        default: "tag:ci"
       environment-name:
         description: "The Environment every apply job runs in (its required reviewers are the approval)"
         type: string
@@ -92,12 +46,12 @@ on:
         required: false
         default: "1.12.0"
       changed-files:
-        description: "Override the changed-file list (whitespace separated); empty → from the event"
+        description: "Override the changed-file list (newline or whitespace separated); empty → from the event"
         type: string
         required: false
         default: ""
       plan-fixtures-dir:
-        description: "Self-test only: read <dir>/<scope>/<unit>.plan.json instead of calling Keeper; the apply is simulated"
+        description: "Self-test only: read <dir>/<scope>/<unit>.plan.json (+ optional .export.json) instead of calling Keeper; the apply is simulated"
         type: string
         required: false
         default: ""
@@ -107,11 +61,8 @@ on:
         required: false
         default: true
     secrets:
-      TS_OAUTH_CLIENT_ID:
-        description: "Tailscale OAuth client id (works on pull_request runs). Pass it explicitly: `secrets: inherit` does not cross orgs"
-        required: false
-      TS_OAUTH_SECRET:
-        description: "Tailscale OAuth client secret"
+      KEEPER_TOKEN:
+        description: "Keeper admin API token (the config import is admin-only). Not required only so the offline self-test runs without it"
         required: false
     outputs:
       units:
@@ -126,14 +77,11 @@ on:
 
 permissions:
   contents: read
-  id-token: write
   pull-requests: write
 
 env:
   PLATFORM_REPO: ohanalabs-ai/github-platform
   PLATFORM_DIR: .artifactkeeper-platform
-  ACTION_DIR: .artifactkeeper-platform/actions/build/artifactkeeper
-  LIVE: ${{ inputs.keeper-url != '' && inputs.plan-fixtures-dir == '' }}
 
 jobs:
   discover:
@@ -142,35 +90,32 @@ jobs:
     timeout-minutes: 5
     outputs:
       units: ${{ steps.units.outputs.units }}
-      has_units: ${{ steps.units.outputs.has_units }}
-      count: ${{ steps.units.outputs.count }}
+      has-units: ${{ steps.units.outputs.has-units }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - name: 📥 devsecops-artifactkeeper actions (this workflow's commit)
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           repository: ${{ env.PLATFORM_REPO }}
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: ${{ env.PLATFORM_DIR }}
-          sparse-checkout: actions/build/artifactkeeper
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            products/devsecops-artifactkeeper
           persist-credentials: false
-      - name: 🧭 changed files → units (validated offline)
+      - name: 🧭 changed files → units
         id: units
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          ROOT: ${{ inputs.root }}
-          CHANGED_FILES: ${{ inputs.changed-files }}
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/discover
         with:
-          script: |
-            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/discover.ts`);
-            await run({ core, exec, github, context });
+          root: ${{ inputs.root }}
+          changed-files: ${{ inputs.changed-files }}
 
   plan:
     name: 📋 plan ${{ matrix.scope }} · ${{ matrix.unit }}
     needs: discover
-    if: needs.discover.outputs.has_units == 'true'
+    if: needs.discover.outputs.has-units == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -181,70 +126,30 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - name: 📥 devsecops-artifactkeeper actions (this workflow's commit)
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           repository: ${{ env.PLATFORM_REPO }}
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: ${{ env.PLATFORM_DIR }}
-          sparse-checkout: actions/build/artifactkeeper
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            products/devsecops-artifactkeeper
           persist-credentials: false
-      - name: 🔌 connect to Keeper (tailnet + Vault)
-        id: connect
-        if: env.LIVE == 'true'
-        uses: ./.artifactkeeper-platform/actions/build/artifactkeeper/connect
-        with:
-          tailscale-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tailscale-federated-client-id: ${{ inputs.tailscale-federated-client-id }}
-          tailscale-audience: ${{ inputs.tailscale-audience }}
-          tailscale-tags: ${{ inputs.tailscale-tags }}
-          vault-addr: ${{ inputs.vault-addr }}
-          vault-jwt-path: ${{ inputs.vault-jwt-path }}
-          vault-jwt-audience: ${{ inputs.vault-jwt-audience }}
-          vault-role: ${{ inputs.vault-role-plan }}
-          token-vault-path: ${{ inputs.token-vault-path }}
-          token-vault-key: ${{ inputs.token-vault-key }}
-      - name: 📄 unit document
-        id: doc
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          UNIT_FILE: ${{ matrix.file }}
-        with:
-          script: |
-            const { writeDocument } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/document.ts`);
-            core.setOutput('path', writeDocument(process.env.UNIT_FILE, `${process.env.RUNNER_TEMP}/ak`));
-      - name: 📦 ak admin config plan
-        id: ak
-        if: env.LIVE == 'true'
-        uses: ./.artifactkeeper-platform/actions/build/artifactkeeper
+      - name: 📋 plan
+        id: plan
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/plan
         with:
           url: ${{ inputs.keeper-url }}
-          token: ${{ steps.connect.outputs.token }}
-          args: '["admin","config","plan","${{ steps.doc.outputs.path }}"]'
-          allow-failure: "true"
+          token: ${{ secrets.KEEPER_TOKEN }}
+          scope: ${{ matrix.scope }}
+          unit: ${{ matrix.unit }}
+          file: ${{ matrix.file }}
+          out-dir: ${{ runner.temp }}/ak-result
+          plan-fixtures-dir: ${{ inputs.plan-fixtures-dir }}
           ak-version: ${{ inputs.ak-version }}
-      - name: 📋 plan result
-        if: env.LIVE == 'true' || inputs.plan-fixtures-dir != ''
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          UNIT: ${{ toJson(matrix) }}
-          PLAN_FILE: ${{ steps.ak.outputs.output-file }}
-          EXIT_CODE: ${{ steps.ak.outputs.exit-code }}
-          PLAN_FIXTURES_DIR: ${{ inputs.plan-fixtures-dir }}
-          OUT_DIR: ${{ runner.temp }}/ak-result
-        with:
-          script: |
-            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/plan.ts`);
-            await run({ core, exec, github, context });
-      - name: 💤 offline (no keeper-url)
-        if: env.LIVE != 'true' && inputs.plan-fixtures-dir == ''
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        with:
-          script: |
-            await core.summary.addRaw('### 💤 offline — `keeper-url` is empty: the unit was validated, not planned\n').write();
       - name: 📤 plan artifact
-        if: always() && (env.LIVE == 'true' || inputs.plan-fixtures-dir != '')
+        if: always() && steps.plan.outputs.mode != 'offline'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ak-plan-${{ matrix.scope }}-${{ matrix.unit }}
@@ -255,20 +160,20 @@ jobs:
   changes-internal:
     name: 🧮 internal — units with work
     needs: [discover, plan]
-    if: always() && needs.discover.result == 'success' && needs.discover.outputs.has_units == 'true'
+    if: always() && needs.discover.result == 'success' && needs.discover.outputs.has-units == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      matrix: ${{ steps.agg.outputs.matrix }}
-      has_work: ${{ steps.agg.outputs.has_work }}
+      matrix: ${{ steps.changes.outputs.matrix }}
+      has-work: ${{ steps.changes.outputs.has-work }}
     steps:
-      - name: 📥 devsecops-artifactkeeper actions (this workflow's commit)
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           repository: ${{ env.PLATFORM_REPO }}
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: ${{ env.PLATFORM_DIR }}
-          sparse-checkout: actions/build/artifactkeeper
+          sparse-checkout: products/devsecops-artifactkeeper
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -276,35 +181,31 @@ jobs:
           path: ak-plans
           merge-multiple: true
       - name: 🧮 drop the units with no work
-        id: agg
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          SCOPE: internal
-          MODE: ${{ inputs.mode }}
-          RESULTS_DIR: ak-plans
-          COMMENT: ${{ inputs.comment }}
+        id: changes
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/changes
         with:
-          script: |
-            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/aggregate.ts`);
-            await run({ core, exec, github, context });
+          scope: internal
+          results-dir: ak-plans
+          mode: ${{ inputs.mode }}
+          comment: ${{ inputs.comment }}
 
   changes-customers:
     name: 🧮 customers — units with work
     needs: [discover, plan]
-    if: always() && needs.discover.result == 'success' && needs.discover.outputs.has_units == 'true'
+    if: always() && needs.discover.result == 'success' && needs.discover.outputs.has-units == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      matrix: ${{ steps.agg.outputs.matrix }}
-      has_work: ${{ steps.agg.outputs.has_work }}
+      matrix: ${{ steps.changes.outputs.matrix }}
+      has-work: ${{ steps.changes.outputs.has-work }}
     steps:
-      - name: 📥 devsecops-artifactkeeper actions (this workflow's commit)
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           repository: ${{ env.PLATFORM_REPO }}
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: ${{ env.PLATFORM_DIR }}
-          sparse-checkout: actions/build/artifactkeeper
+          sparse-checkout: products/devsecops-artifactkeeper
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -312,22 +213,18 @@ jobs:
           path: ak-plans
           merge-multiple: true
       - name: 🧮 drop the units with no work
-        id: agg
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          SCOPE: customers
-          MODE: ${{ inputs.mode }}
-          RESULTS_DIR: ak-plans
-          COMMENT: ${{ inputs.comment }}
+        id: changes
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/changes
         with:
-          script: |
-            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/aggregate.ts`);
-            await run({ core, exec, github, context });
+          scope: customers
+          results-dir: ak-plans
+          mode: ${{ inputs.mode }}
+          comment: ${{ inputs.comment }}
 
   apply-internal:
     name: 🚀 apply internal · ${{ matrix.unit }}
     needs: [changes-internal]
-    if: inputs.mode == 'apply' && needs.changes-internal.result == 'success' && needs.changes-internal.outputs.has_work == 'true'
+    if: inputs.mode == 'apply' && needs.changes-internal.result == 'success' && needs.changes-internal.outputs.has-work == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -341,61 +238,27 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - name: 📥 devsecops-artifactkeeper actions (this workflow's commit)
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           repository: ${{ env.PLATFORM_REPO }}
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: ${{ env.PLATFORM_DIR }}
-          sparse-checkout: actions/build/artifactkeeper
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            products/devsecops-artifactkeeper
           persist-credentials: false
-      - name: 🔌 connect to Keeper (tailnet + Vault)
-        id: connect
-        if: env.LIVE == 'true'
-        uses: ./.artifactkeeper-platform/actions/build/artifactkeeper/connect
-        with:
-          tailscale-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tailscale-federated-client-id: ${{ inputs.tailscale-federated-client-id }}
-          tailscale-audience: ${{ inputs.tailscale-audience }}
-          tailscale-tags: ${{ inputs.tailscale-tags }}
-          vault-addr: ${{ inputs.vault-addr }}
-          vault-jwt-path: ${{ inputs.vault-jwt-path }}
-          vault-jwt-audience: ${{ inputs.vault-jwt-audience }}
-          vault-role: ${{ inputs.vault-role-apply }}
-          token-vault-path: ${{ inputs.token-vault-path }}
-          token-vault-key: ${{ inputs.token-vault-key }}
-      - name: 📄 unit document
-        id: doc
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          UNIT_FILE: ${{ matrix.file }}
-        with:
-          script: |
-            const { writeDocument } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/document.ts`);
-            core.setOutput('path', writeDocument(process.env.UNIT_FILE, `${process.env.RUNNER_TEMP}/ak`));
-      - name: 🚀 ak admin config apply --yes
-        id: ak
-        if: env.LIVE == 'true'
-        uses: ./.artifactkeeper-platform/actions/build/artifactkeeper
+      - name: 🚀 apply
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/apply
         with:
           url: ${{ inputs.keeper-url }}
-          token: ${{ steps.connect.outputs.token }}
-          args: '["admin","config","apply","--yes","${{ steps.doc.outputs.path }}"]'
-          allow-failure: "true"
+          token: ${{ secrets.KEEPER_TOKEN }}
+          scope: ${{ matrix.scope }}
+          unit: ${{ matrix.unit }}
+          file: ${{ matrix.file }}
+          out-dir: ${{ runner.temp }}/ak-apply
+          plan-fixtures-dir: ${{ inputs.plan-fixtures-dir }}
           ak-version: ${{ inputs.ak-version }}
-      - name: 🧾 apply result
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          UNIT: ${{ toJson(matrix) }}
-          PLAN_FILE: ${{ steps.ak.outputs.output-file }}
-          EXIT_CODE: ${{ steps.ak.outputs.exit-code }}
-          PLAN_FIXTURES_DIR: ${{ inputs.plan-fixtures-dir }}
-          OUT_DIR: ${{ runner.temp }}/ak-result
-        with:
-          script: |
-            const { applyResult } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/plan.ts`);
-            await applyResult({ core, exec, github, context });
 
   apply-customers:
     name: 🚀 apply customers · ${{ matrix.unit }}
@@ -403,7 +266,7 @@ jobs:
     needs: [changes-customers, apply-internal]
     if: >-
       always() && inputs.mode == 'apply' && needs.changes-customers.result == 'success'
-      && needs.changes-customers.outputs.has_work == 'true'
+      && needs.changes-customers.outputs.has-work == 'true'
       && (needs.apply-internal.result == 'success' || needs.apply-internal.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -418,61 +281,27 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - name: 📥 devsecops-artifactkeeper actions (this workflow's commit)
+      - name: 📥 devsecops-artifactkeeper (this workflow's commit)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           repository: ${{ env.PLATFORM_REPO }}
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: ${{ env.PLATFORM_DIR }}
-          sparse-checkout: actions/build/artifactkeeper
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            products/devsecops-artifactkeeper
           persist-credentials: false
-      - name: 🔌 connect to Keeper (tailnet + Vault)
-        id: connect
-        if: env.LIVE == 'true'
-        uses: ./.artifactkeeper-platform/actions/build/artifactkeeper/connect
-        with:
-          tailscale-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          tailscale-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tailscale-federated-client-id: ${{ inputs.tailscale-federated-client-id }}
-          tailscale-audience: ${{ inputs.tailscale-audience }}
-          tailscale-tags: ${{ inputs.tailscale-tags }}
-          vault-addr: ${{ inputs.vault-addr }}
-          vault-jwt-path: ${{ inputs.vault-jwt-path }}
-          vault-jwt-audience: ${{ inputs.vault-jwt-audience }}
-          vault-role: ${{ inputs.vault-role-apply }}
-          token-vault-path: ${{ inputs.token-vault-path }}
-          token-vault-key: ${{ inputs.token-vault-key }}
-      - name: 📄 unit document
-        id: doc
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          UNIT_FILE: ${{ matrix.file }}
-        with:
-          script: |
-            const { writeDocument } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/document.ts`);
-            core.setOutput('path', writeDocument(process.env.UNIT_FILE, `${process.env.RUNNER_TEMP}/ak`));
-      - name: 🚀 ak admin config apply --yes
-        id: ak
-        if: env.LIVE == 'true'
-        uses: ./.artifactkeeper-platform/actions/build/artifactkeeper
+      - name: 🚀 apply
+        uses: ./.artifactkeeper-platform/products/devsecops-artifactkeeper/apply
         with:
           url: ${{ inputs.keeper-url }}
-          token: ${{ steps.connect.outputs.token }}
-          args: '["admin","config","apply","--yes","${{ steps.doc.outputs.path }}"]'
-          allow-failure: "true"
+          token: ${{ secrets.KEEPER_TOKEN }}
+          scope: ${{ matrix.scope }}
+          unit: ${{ matrix.unit }}
+          file: ${{ matrix.file }}
+          out-dir: ${{ runner.temp }}/ak-apply
+          plan-fixtures-dir: ${{ inputs.plan-fixtures-dir }}
           ak-version: ${{ inputs.ak-version }}
-      - name: 🧾 apply result
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          UNIT: ${{ toJson(matrix) }}
-          PLAN_FILE: ${{ steps.ak.outputs.output-file }}
-          EXIT_CODE: ${{ steps.ak.outputs.exit-code }}
-          PLAN_FIXTURES_DIR: ${{ inputs.plan-fixtures-dir }}
-          OUT_DIR: ${{ runner.temp }}/ak-result
-        with:
-          script: |
-            const { applyResult } = await import(`${process.env.GITHUB_WORKSPACE}/${process.env.ACTION_DIR}/plan.ts`);
-            await applyResult({ core, exec, github, context });
 
   summary:
     name: 🧾 summary
@@ -486,6 +315,7 @@ jobs:
         env:
           NEEDS: ${{ toJson(needs) }}
           MODE: ${{ inputs.mode }}
+          SOURCE: ${{ inputs.plan-fixtures-dir != '' && 'fixtures' || inputs.keeper-url != '' && 'live' || 'offline' }}
         with:
           script: |
             const needs = JSON.parse(process.env.NEEDS);
@@ -493,9 +323,8 @@ jobs:
             const parse = (s) => { try { return JSON.parse(s || '[]'); } catch { return []; } };
             const units = parse(needs.discover?.outputs?.units);
             const iw = parse(needs['changes-internal']?.outputs?.matrix), cw = parse(needs['changes-customers']?.outputs?.matrix);
-            const live = process.env.LIVE === 'true' ? 'live' : 'offline or fixtures';
             await core.summary.addRaw([
-              `## 📦 artifact-keeper — ${process.env.MODE} (${live})`, '',
+              `## 📦 artifact-keeper — ${process.env.MODE} (${process.env.SOURCE})`, '',
               `${units.length} unit(s) planned · internal with work: ${iw.map((u) => u.unit).join(', ') || 'none'} · customers with work: ${cw.map((u) => u.unit).join(', ') || 'none'}`, '',
               '| job | result |', '|---|---|', ...Object.entries(needs).map(([job, n]) => `| ${job} | ${icon(n.result)} ${n.result} |`), '',
             ].join('\n')).write();
