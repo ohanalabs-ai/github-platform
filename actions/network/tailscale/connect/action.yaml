@@ -1,0 +1,115 @@
+# 🌐 tailscale/connect — join the runner to the tailnet with whichever credential this run can use, decided in ONE
+# place (decide.ts, unit-tested): the OIDC federated identity (no secret; admits refs/heads/* only, so never a
+# pull_request run) or the OAuth client (works on every event). Then an optional `tailscale ping` of the target and a
+# run summary of the mode chosen and why. Never prints a secret. See README.md.
+# Does not modify actions/network/tailscale/join (federated only) or its callers.
+name: 🌐 tailscale connect
+description: "Join the tailnet: federated identity or OAuth client, chosen per event (auto); optional ping; run summary"
+inputs:
+  mode:
+    description: "auto (federated when possible, else OAuth) | oauth | federated"
+    required: false
+    default: auto
+  oauth-client-id:
+    description: "The OAuth client id (secret TS_OAUTH_CLIENT_ID). Also the federated client id when federated-client-id is empty"
+    required: false
+    default: ""
+  oauth-secret:
+    description: "The OAuth client secret (secret TS_OAUTH_SECRET)"
+    required: false
+    default: ""
+  federated-client-id:
+    description: "The federated identity's client id (variable TS_FEDERATED_CLIENT_ID); empty → oauth-client-id"
+    required: false
+    default: ""
+  audience:
+    description: "The federated identity's audience (variable TS_FEDERATED_AUDIENCE). Needs `permissions: id-token: write`"
+    required: false
+    default: ""
+  tags:
+    description: "Node tags (must be granted to the credential)"
+    required: false
+    default: "tag:ci"
+  args:
+    description: "Extra `tailscale up` flags. Do NOT pass --accept-routes: tailscale/github-action v4 already adds it (a second copy fails)"
+    required: false
+    default: ""
+  ping:
+    description: "Hosts to `tailscale ping` until they answer (comma or whitespace separated); empty → no check"
+    required: false
+    default: ""
+  version:
+    description: "The Tailscale version tailscale/github-action installs"
+    required: false
+    default: "1.94.2"
+outputs:
+  mode:
+    description: "oauth | federated (empty when no credential was usable)"
+    value: ${{ steps.decide.outputs.mode }}
+runs:
+  using: composite
+  steps:
+    - name: 🧭 which credential (event ${{ github.event_name }})
+      id: decide
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        HELPERS: ${{ github.action_path }}
+        MODE_IN: ${{ inputs.mode }}
+        CLIENT_ID_SET: ${{ inputs.oauth-client-id != '' }}
+        FEDERATED_CLIENT_ID_SET: ${{ inputs.federated-client-id != '' }}
+        SECRET_SET: ${{ inputs.oauth-secret != '' }}
+        AUDIENCE_SET: ${{ inputs.audience != '' }}
+        EVENT: ${{ github.event_name }}
+        ARGS: ${{ inputs.args }}
+      with:
+        script: |
+          const { decideStep } = await import(`${process.env.HELPERS}/decide.ts`);
+          await decideStep({ core, exec });
+    - name: 🔐 tailnet (OAuth client)
+      id: oauth
+      if: steps.decide.outputs.mode == 'oauth'
+      uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0 (adds --accept-routes itself)
+      with:
+        oauth-client-id: ${{ inputs.oauth-client-id }}
+        oauth-secret: ${{ inputs.oauth-secret }}
+        tags: ${{ inputs.tags }}
+        args: ${{ inputs.args }}
+        version: ${{ inputs.version }}
+    - name: 🔑 tailnet (federated identity, no secret)
+      id: federated
+      if: steps.decide.outputs.mode == 'federated'
+      uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0
+      with:
+        oauth-client-id: ${{ inputs.federated-client-id || inputs.oauth-client-id }}
+        audience: ${{ inputs.audience }}
+        tags: ${{ inputs.tags }}
+        args: ${{ inputs.args }}
+        version: ${{ inputs.version }}
+    - name: 📡 ping ${{ inputs.ping }}
+      id: ping
+      if: inputs.ping != '' && (steps.oauth.outcome == 'success' || steps.federated.outcome == 'success')
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        HELPERS: ${{ github.action_path }}
+        PING: ${{ inputs.ping }}
+      with:
+        script: |
+          const { pingStep } = await import(`${process.env.HELPERS}/decide.ts`);
+          await pingStep({ core, exec });
+    # Every run publishes what it did, on every outcome (owner rule 2026-10-13).
+    - name: 📋 tailnet connect summary
+      if: always()
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        HELPERS: ${{ github.action_path }}
+        MODE: ${{ steps.decide.outputs.mode }}
+        REASON: ${{ steps.decide.outputs.reason }}
+        ERROR: ${{ steps.decide.outputs.error }}
+        TAGS: ${{ inputs.tags }}
+        OAUTH_OUTCOME: ${{ steps.oauth.outcome }}
+        FEDERATED_OUTCOME: ${{ steps.federated.outcome }}
+        PINGS: ${{ steps.ping.outputs.results }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.HELPERS}/decide.ts`);
+          await run({ core, exec });
