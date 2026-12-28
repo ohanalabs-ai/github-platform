@@ -1,0 +1,167 @@
+# 🧪 sha-pinning-selftest — proves actions/github/dependencies/sha-pinning + github-pr-sha-pinning.yaml (INTEGRATE-269).
+#
+#   A. 🧪 fixture   copy actions/github/dependencies/sha-pinning/testdata/repo/ into a fresh git repo under RUNNER_TEMP
+#                   and run the composite against it: verify (must FAIL with changed=true) → fix (actions.lock created,
+#                   `actions/checkout@v4` narrowed by the lockfile, the reusable call and the fixture action.yaml
+#                   SHA-pinned by gha-fix) → commit → verify again (must PASS). Real tools: the pinned gh-actions-lock
+#                   binary and the digest-pinned gha-fix image, with this run's read-only token.
+#   B. 🐶 dogfood   this repo's PR through the reusable itself (verify only: auto-commit false), locking only the two
+#                   new workflows (full-repo onboarding is blocked by vionix-platform/actions@main) and ignoring testdata/.
+name: 🧪 sha-pinning-selftest
+run-name: 🧪 sha-pinning self-test (${{ github.event_name }} ${{ github.head_ref || github.ref_name }})
+
+on:
+  pull_request:
+    paths:
+      - "actions/github/dependencies/sha-pinning/**"
+      - ".github/workflows/github-pr-sha-pinning.yaml"
+      - ".github/workflows/sha-pinning-selftest.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    name: 🧪 fixture (verify → fix → verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        id: checkout
+        with:
+          persist-credentials: false
+
+      - name: 🏗️ fixture repo (one commit)
+        id: repo
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { cpSync, mkdtempSync } = await import('node:fs');
+            const { join } = await import('node:path');
+            const dir = mkdtempSync(join(process.env.RUNNER_TEMP, 'sha-pinning-fixture-'));
+            cpSync(join(process.env.GITHUB_WORKSPACE, 'actions/github/dependencies/sha-pinning/testdata/repo'), dir, { recursive: true });
+            const git = async (...a) => { const r = await exec.getExecOutput('git', a, { cwd: dir }); if (r.exitCode !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`); };
+            await git('init', '-q', '-b', 'main');
+            await git('remote', 'add', 'origin', 'https://github.com/ohanalabs-ai/github-platform.git');
+            await git('add', '-A');
+            await git('-c', 'user.name=sha-pinning-selftest', '-c', 'user.email=selftest@invalid', 'commit', '-qm', 'fixture');
+            core.setOutput('dir', dir);
+
+      - name: 🔎 verify (must find the unpinned fixture)
+        id: verify1
+        continue-on-error: true
+        uses: ./actions/github/dependencies/sha-pinning
+        with:
+          mode: verify
+          working-directory: ${{ steps.repo.outputs.dir }}
+          pin-scope: all
+
+      - name: ✅ verify failed with changed=true
+        id: assert1
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          OUTCOME: ${{ steps.verify1.outcome }}
+          CHANGED: ${{ steps.verify1.outputs.changed }}
+          LOCK: ${{ steps.verify1.outputs.lockfile-result }}
+          PIN: ${{ steps.verify1.outputs.pin-result }}
+          DIR: ${{ steps.repo.outputs.dir }}
+        with:
+          script: |
+            const e = process.env;
+            const bad = [];
+            if (e.OUTCOME !== 'failure') bad.push(`verify outcome ${e.OUTCOME} (want failure)`);
+            if (e.CHANGED !== 'true') bad.push(`changed=${e.CHANGED} (want true)`);
+            if (e.LOCK !== 'findings') bad.push(`lockfile-result=${e.LOCK} (want findings)`);
+            if (e.PIN !== 'findings') bad.push(`pin-result=${e.PIN} (want findings)`);
+            const st = await exec.getExecOutput('git', ['status', '--porcelain'], { cwd: e.DIR, silent: true });
+            if (st.stdout.trim()) bad.push(`verify left the tree dirty:\n${st.stdout}`);
+            if (bad.length) core.setFailed(bad.join('\n')); else core.info('verify: failure + changed=true + clean tree ✔');
+
+      - name: 🩹 fix
+        id: fix
+        uses: ./actions/github/dependencies/sha-pinning
+        with:
+          mode: fix
+          working-directory: ${{ steps.repo.outputs.dir }}
+          pin-scope: all
+
+      - name: ✅ fix pinned + locked the fixture
+        id: assert2
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          DIR: ${{ steps.repo.outputs.dir }}
+          CHANGED: ${{ steps.fix.outputs.changed }}
+        with:
+          script: |
+            const { existsSync, readFileSync } = await import('node:fs');
+            const { join } = await import('node:path');
+            const d = process.env.DIR;
+            const wf = readFileSync(join(d, '.github/workflows/fixture.yaml'), 'utf8');
+            const act = readFileSync(join(d, 'act/x/action.yaml'), 'utf8');
+            const bad = [];
+            if (process.env.CHANGED !== 'true') bad.push(`changed=${process.env.CHANGED}`);
+            if (!existsSync(join(d, '.github/workflows/actions.lock'))) bad.push('no .github/workflows/actions.lock');
+            if (!/uses:\s*actions\/checkout@v4\.\d+\.\d+/.test(wf)) bad.push('actions/checkout@v4 not narrowed to an exact tag by the lockfile');
+            if (/uses:\s*actions\/checkout@v4\s*$/m.test(wf)) bad.push('actions/checkout@v4 still floating');
+            if (!/uses:\s*ohanalabs-ai\/github-platform\/\.github\/workflows\/vionix-cicd-setup\.yaml@[0-9a-f]{40}/.test(wf)) bad.push('reusable call not SHA-pinned');
+            if (!/uses:\s*actions\/cache@[0-9a-f]{40}/.test(act)) bad.push('act/x/action.yaml actions/cache not SHA-pinned');
+            core.info(`fixture.yaml after fix:\n${wf}\nact/x/action.yaml after fix:\n${act}`);
+            if (bad.length) core.setFailed(bad.join('\n')); else core.info('fix: lockfile + pins ✔');
+
+      - name: 💾 commit the fix
+        id: commit
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          DIR: ${{ steps.repo.outputs.dir }}
+        with:
+          script: |
+            const o = { cwd: process.env.DIR };
+            await exec.exec('git', ['add', '-A'], o);
+            await exec.exec('git', ['-c', 'user.name=sha-pinning-selftest', '-c', 'user.email=selftest@invalid', 'commit', '-qm', 'pin'], o);
+
+      - name: 🔎 verify again (must pass)
+        id: verify2
+        uses: ./actions/github/dependencies/sha-pinning
+        with:
+          mode: verify
+          working-directory: ${{ steps.repo.outputs.dir }}
+          pin-scope: all
+
+      - name: 📋 run summary
+        if: ${{ always() }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          HELPERS: ${{ github.workspace }}/actions/github/run-summary
+          TITLE: 🧪 sha-pinning fixture (verify → fix → verify)
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            🏗️ fixture repo=${{ steps.repo.outcome }}
+            🔎 verify (expected failure)=${{ steps.verify1.outcome }}
+            ✅ verify failed with changed=true=${{ steps.assert1.outcome }}
+            🩹 fix=${{ steps.fix.outcome }}
+            ✅ fix pinned + locked=${{ steps.assert2.outcome }}
+            💾 commit=${{ steps.commit.outcome }}
+            🔎 verify again (expected success)=${{ steps.verify2.outcome }}
+          FACTS: |
+            verify#1 lockfile/pin=${{ steps.verify1.outputs.lockfile-result }} / ${{ steps.verify1.outputs.pin-result }}
+            fix files=${{ steps.fix.outputs.changed-files }}
+            verify#2 lockfile/pin=${{ steps.verify2.outputs.lockfile-result }} / ${{ steps.verify2.outputs.pin-result }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.HELPERS}/summary.ts`);
+            await run({ core, exec, github, context });
+
+  dogfood:
+    name: 🐶 dogfood (this PR through the reusable)
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write # requested by the reusable's fix job (skipped here: auto-commit false)
+    uses: ./.github/workflows/github-pr-sha-pinning.yaml
+    with:
+      auto-commit: false
+      pin-scope: pr-changed-files
+      lockfile-workflows: .github/workflows/github-pr-sha-pinning.yaml .github/workflows/sha-pinning-selftest.yaml
+      ignore-dirs: testdata
