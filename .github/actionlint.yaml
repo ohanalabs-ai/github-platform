@@ -43,3 +43,7 @@ paths:
   .github/workflows/artifact-keeper.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # github-pr-sha-pinning.yaml (devsecops-github) checks out actions/github/dependencies/sha-pinning (+ run-summary, tailscale, vault) the same way.
+  .github/workflows/github-pr-sha-pinning.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
