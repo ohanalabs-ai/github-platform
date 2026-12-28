@@ -175,6 +175,17 @@ export function lockArgs(mode: Mode, workflows: string[], ignoreLocal: boolean):
   return [...flags, ...wf];
 }
 
+// The env a tool process gets: the runner env MINUS what would let it act as this job — the OIDC request token/URL
+// (the fix job has id-token: write → Vault), the Actions runtime/cache tokens, and github-script's INPUT_* (carries the
+// github-token input). Plus exactly one token, under the name the tool reads.
+const TOOL_ENV_DENY = /^(ACTIONS_ID_TOKEN_REQUEST_|ACTIONS_RUNTIME_|ACTIONS_CACHE_|ACTIONS_RESULTS_|INPUT_)|^(GITHUB_TOKEN|GH_TOKEN|VAULT_TOKEN)$/;
+export function toolEnv(base: Record<string, string | undefined>, name: "GITHUB_TOKEN" | "GH_TOKEN", token: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(base)) if (v !== undefined && !TOOL_ENV_DENY.test(k)) out[k] = v;
+  out[name] = token;
+  return out;
+}
+
 export const GHA_FIX_CONFIG = "/etc/gha-fix/gha-fix.yaml";
 export const IMAGE_RE = /^[a-z0-9][a-z0-9._\-/:]*@sha256:[0-9a-f]{64}$/;
 
@@ -377,7 +388,7 @@ export default async function run({ core, github, context, exec }: Ctx, deps: De
           ignoreDirs, ignoreOwners: splitList(env.IGNORE_OWNERS), ignoreRepos: splitList(env.IGNORE_REPOS),
           files: files ?? [], strict,
         });
-        const res = await exec.getExecOutput("docker", args, { cwd: workDir, ignoreReturnCode: true, env: { ...process.env, GITHUB_TOKEN: token } });
+        const res = await exec.getExecOutput("docker", args, { cwd: workDir, ignoreReturnCode: true, env: toolEnv(process.env, "GITHUB_TOKEN", token) });
         if (res.exitCode !== 0) {
           r.pin = "error";
           r.notes.push(`gha-fix exited ${res.exitCode} — its edits were discarded`);
@@ -410,7 +421,7 @@ export default async function run({ core, github, context, exec }: Ctx, deps: De
       try {
         const bin = await deps.install((env.ACTIONS_LOCK_VERSION || "v0.5.1").trim(), process.arch, join(tmp, "gh-actions-lock"));
         const args = lockArgs(mode, lockWorkflows, ignoreLocal);
-        const res = await exec.getExecOutput(bin, args, { cwd: workDir, ignoreReturnCode: true, env: { ...process.env, GH_TOKEN: token } });
+        const res = await exec.getExecOutput(bin, args, { cwd: workDir, ignoreReturnCode: true, env: toolEnv(process.env, "GH_TOKEN", token) });
         r.lockOutput = `$ gh-actions-lock ${args.join(" ")}\n${res.stdout}${res.stderr}`.trim();
         if (mode === "verify") {
           r.lockfile = res.exitCode === 0 ? "ok" : "findings";

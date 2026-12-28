@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   ACTIONS_LOCK_CHECKSUMS, actionsLockAsset, bool, helperDirs, ignoreDirsFor, installActionsLock, isIgnored, listCandidates,
   lockArgs, mergePins, nextStep, parseHunks, parsePorcelain, pinDockerArgs, relevantFiles, renderSummary, scopeToWorkdir,
-  sha256Hex, splitList, truncate,
+  sha256Hex, splitList, toolEnv, truncate,
 } from "./sha-pinning.ts";
 import type { PinOpts, Report } from "./sha-pinning.ts";
 
@@ -351,4 +351,15 @@ test("run(): a tool error fails the run, discards gha-fix edits, still writes th
   assert.equal(h.failed.length, 1);
   assert.match(h.summary, /digest-pinned/);
   assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).stdout, "");
+});
+
+test("toolEnv strips the job's identity (OIDC request, runtime tokens, INPUT_*, other tokens) and sets exactly one token", () => {
+  const env = toolEnv({
+    PATH: "/usr/bin", HOME: "/home/runner", RUNNER_TEMP: "/tmp/r",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-req", ACTIONS_ID_TOKEN_REQUEST_URL: "https://x", ACTIONS_RUNTIME_TOKEN: "rt",
+    ACTIONS_CACHE_URL: "https://c", ACTIONS_RESULTS_URL: "https://r", "INPUT_GITHUB-TOKEN": "ghs_input", VAULT_TOKEN: "hvs.x",
+    GH_TOKEN: "stale", GITHUB_TOKEN: "stale2", UNDEF: undefined,
+  }, "GH_TOKEN", "ghs_read");
+  assert.deepEqual(env, { PATH: "/usr/bin", HOME: "/home/runner", RUNNER_TEMP: "/tmp/r", GH_TOKEN: "ghs_read" });
+  assert.equal(toolEnv({}, "GITHUB_TOKEN", "t").GITHUB_TOKEN, "t");
 });
