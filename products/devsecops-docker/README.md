@@ -216,7 +216,11 @@ it into the predicate. A caller cannot feed a foreign identity in. The org-wide 
 | `vault-url` / `vault-role` / `transit-key` | — / `gha-<owner>-image-signer` / `<owner>-ci-images` | Vault login + key |
 | `join-tailscale` + `tailscale-oauth-client-id` + `tailscale-audience` | `false` | secretless tailnet join (org variables `TS_FEDERATED_*`) |
 | `signing-refs` | `refs/heads/main,refs/heads/develop` | refs whose runs may sign; `pull_request` never signs |
-| outputs | | `signed`, `key-ref`, `public-key-b64`, `builder-id` |
+| `tlog` + `rekor-url` | `none` / `""` | `none` = no transparency log (today's behaviour) · `public` = the public Rekor, **public repositories only** · `private` = the org's Rekor (`rekor-url`; public Sigstore hosts refused). The vault-transit signer's rules ([`policy.ts`](../../actions/build/signer/vault-transit/policy.ts)), checked before the Vault login |
+| `public-key` | `""` | the **pinned** public key (an https URL, or a path in the caller's repository): a Vault key that is not it refuses before signing; the attest round trip and the 🛡️ verify job verify with it instead of the key exported at sign time |
+| outputs | | `signed`, `key-ref`, `public-key-b64`, `builder-id`, `sbom-attested` (the SBOM attestation is verified in both round trips) |
+
+[`docker-scan-attest.yaml`](../../.github/workflows/docker-scan-attest.yaml) passes `tlog`, `rekor-url` and `public-key` through with the same defaults.
 
 ## Signing canary — prove an org's chain, or sign any digest
 

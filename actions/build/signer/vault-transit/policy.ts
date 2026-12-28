@@ -90,18 +90,15 @@ export function cosignVersionProblem(major: number, tlog: Tlog): string {
   return "";
 }
 
-export function decide(i: DecideInput): Decision {
-  const event = (i.event || "").trim();
-  if (event === "pull_request" || event === "pull_request_target") return no(`${event} events never sign (untrusted code); the push build of the merge signs`);
-  if (!SIGNING_EVENTS.includes(event)) return no(`event ${JSON.stringify(event)} does not sign (only ${SIGNING_EVENTS.join(", ")})`);
+export interface TlogInput { tlog: string; repoVisibility: string; rekorUrl?: string }
 
-  let refs: string[];
-  try { refs = parseRefs(i.signingRefs || DEFAULT_SIGNING_REFS); } catch (e) { return no((e as Error).message); }
-  if (!refMatches(i.ref || "", refs)) return no(`${i.ref || "(no ref)"} is not a signing ref (${refs.join(", ")})`);
-
+/**
+ * The transparency-log rules alone (rules 3 and 4), for any signer — the vault-transit signer's `decide` and
+ * actions/docker/attest's plan both call it before any Vault call.
+ */
+export function decideTlog(i: TlogInput): Decision {
   const tlog = (i.tlog || "").trim();
   if (!(TLOGS as readonly string[]).includes(tlog)) return no(`tlog must be one of ${TLOGS.join(" | ")} (got ${JSON.stringify(i.tlog)})`);
-  if (i.mode !== undefined && !(MODES as readonly string[]).includes(i.mode)) return no(`mode must be one of ${MODES.join(" | ")} (got ${JSON.stringify(i.mode)})`);
   const visibility = (i.repoVisibility || "").trim().toLowerCase();
   if (tlog === "public" && visibility !== "public")
     return no(`tlog: public is refused on a ${visibility || "repository of unknown visibility"} — its subject names and digests would be published to the public Rekor; use tlog: private (rekor-url) or none`);
@@ -111,7 +108,22 @@ export function decide(i: DecideInput): Decision {
     const problem = rekorUrlProblem(rekor);
     if (problem) return no(problem);
   } else if (rekor) return no(`rekor-url is only used with tlog: private (tlog is ${tlog})`);
-  if (i.mode === "digest" && tlog !== "none") return no("digest mode writes no transparency log (a Transit signature over a statement): use tlog: none, or mode blob");
+  return { ok: true };
+}
+
+export function decide(i: DecideInput): Decision {
+  const event = (i.event || "").trim();
+  if (event === "pull_request" || event === "pull_request_target") return no(`${event} events never sign (untrusted code); the push build of the merge signs`);
+  if (!SIGNING_EVENTS.includes(event)) return no(`event ${JSON.stringify(event)} does not sign (only ${SIGNING_EVENTS.join(", ")})`);
+
+  let refs: string[];
+  try { refs = parseRefs(i.signingRefs || DEFAULT_SIGNING_REFS); } catch (e) { return no((e as Error).message); }
+  if (!refMatches(i.ref || "", refs)) return no(`${i.ref || "(no ref)"} is not a signing ref (${refs.join(", ")})`);
+
+  if (i.mode !== undefined && !(MODES as readonly string[]).includes(i.mode)) return no(`mode must be one of ${MODES.join(" | ")} (got ${JSON.stringify(i.mode)})`);
+  const t = decideTlog(i);
+  if (!t.ok) return t;
+  if (i.mode === "digest" && i.tlog.trim() !== "none") return no("digest mode writes no transparency log (a Transit signature over a statement): use tlog: none, or mode blob");
 
   if (i.key) {
     if (i.key.exportable || i.key.allowPlaintextBackup)

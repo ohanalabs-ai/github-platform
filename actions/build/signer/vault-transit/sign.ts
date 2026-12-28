@@ -19,12 +19,12 @@
 //      TRANSIT_KEY TLOG REKOR_URL PUBLIC_KEY ATTEST_PREDICATES SIGNING_REFS EVENT_NAME REF REPO_VISIBILITY
 //      (+ GITHUB_REPOSITORY GITHUB_REF GITHUB_SHA GITHUB_RUN_ID GITHUB_WORKFLOW_REF for the statement; RUNNER_TEMP)
 // outputs: signature, key-version, public-key-b64, verified, tlog-index, bundle-path, statement-b64
-import { createPublicKey } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { decodeCa, loginFromEnv, type Http, type Vault } from "../../../secrets/vault/lib/client.ts";
 import { statement, validateSubject, verifyStatement, type Signer } from "../../../secrets/vault/lib/sign-digest.ts";
+import { loadPublicKey, sameKey } from "./keys.ts";
 import { cosignMajor, cosignVersionProblem, decide, signFlags, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
 
 // Minimal shapes of what actions/github-script injects (type-only, erased at load time).
@@ -101,38 +101,7 @@ export function parseInputs(env: NodeJS.ProcessEnv): Inputs {
   };
 }
 
-const defaultFetchText = async (url: string): Promise<string> => {
-  const r = await fetch(url, { redirect: "error" });
-  if (!r.ok) throw new Error(`public-key ${url}: HTTP ${r.status}`);
-  return r.text();
-};
-
-/** The pinned public key (a file path or an https URL) → PEM, checked to be a public key. */
-export async function loadPublicKey(ref: string, fetchText: (url: string) => Promise<string> = defaultFetchText): Promise<string> {
-  let pem: string;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(ref)) {
-    if (!ref.startsWith("https://")) throw new Error("public-key URL must be https://");
-    pem = await fetchText(ref);
-  } else {
-    if (!existsSync(ref)) throw new Error(`public-key file ${ref} does not exist`);
-    pem = readFileSync(ref, "utf8");
-  }
-  try {
-    const k = createPublicKey(pem);
-    if (k.type !== "public") throw new Error("not a public key");
-  } catch {
-    throw new Error(`public-key ${ref} is not a PEM public key`);
-  }
-  return pem;
-}
-
-/** Same key? (SPKI DER comparison; formatting of the PEM does not matter.) */
-export function sameKey(a: string, b: string): boolean {
-  try {
-    const der = (p: string) => createPublicKey(p).export({ type: "spki", format: "der" });
-    return der(a).equals(der(b));
-  } catch { return false; }
-}
+export { loadPublicKey, sameKey } from "./keys.ts";
 
 /** Variables cosign may see (allow-list): nothing of the runner's, github-script's or the job's credentials. */
 export const COSIGN_ENV_NAMES = ["PATH", "HOME", "TMPDIR", "DOCKER_CONFIG", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];

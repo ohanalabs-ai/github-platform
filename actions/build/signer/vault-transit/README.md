@@ -5,9 +5,9 @@ images and OCI Helm charts (cosign), binaries (cosign blob) and any digest (a st
 signature with a pinned public key and revokes its Vault token in the same step.
 
 The signer **does its own Vault login** (GitHub OIDC → Vault JWT role). This is a deliberate exception to the
-[authoring rule](../../../README.md#authoring-rule), which says a capability never reads a secret store. The
+[authoring rule](../../../../README.md#authoring-rule), which says a capability never reads a secret store. The
 exception holds because signing is itself a Vault operation, and the token never leaves the step. The caller
-still provides connectivity, for example [`network/tailscale/connect`](../../network/tailscale/connect/) for a
+still provides connectivity, for example [`network/tailscale/connect`](../../../network/tailscale/connect/) for a
 tailnet-only Vault, and the registry login for `mode: cosign`.
 
 ```yaml
@@ -99,7 +99,7 @@ After reading `transit/keys/<key>`, and before anything is signed, the signer al
   that the verifier would reject.
 
 `decide`, `signFlags`, `verifyFlags`, `cosignMajor` and `tlogLink` are exported so that
-[`docker/attest`](../../docker/attest/) can share these rules. For `tlog: none`, the cosign v3 flags are
+[`docker/attest`](../../../docker/attest/) can share these rules. For `tlog: none`, the cosign v3 flags are
 byte-identical to attest's today: `--use-signing-config=false --tlog-upload=false --new-bundle-format=false`.
 `tlog: public` uses cosign's default Rekor, with no `--rekor-url`. `tlog: private` adds `--rekor-url <url>`.
 
@@ -125,9 +125,9 @@ trip, but not which key signed, so the run summary carries a "not pinned" warnin
 
 ## `secrets/vault/sign-digest` is superseded
 
-[`secrets/vault/sign-digest`](../../secrets/vault/sign-digest/action.yaml) still works unchanged. It needs a
+[`secrets/vault/sign-digest`](../../../secrets/vault/sign-digest/action.yaml) still works unchanged. It needs a
 prior `hashicorp/vault-action` login, and its inputs and outputs are what
-[`vionix-signing-canary.yaml`](../../../.github/workflows/vionix-signing-canary.yaml) uses. This signer's
+[`vionix-signing-canary.yaml`](../../../../.github/workflows/vionix-signing-canary.yaml) uses. This signer's
 `mode: digest` produces the same statement format, and the two share the functions in `lib/sign-digest.ts`.
 Once callers have moved to the signer, `sign-digest` will be removed (INTEGRATE-266). Do not add new callers
 to it.

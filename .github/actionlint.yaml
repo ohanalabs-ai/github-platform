@@ -47,3 +47,14 @@ paths:
   .github/workflows/vault-transit-sign.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # docker-image-attest.yaml, docker-scan-attest.yaml and vionix-signing-canary.yaml check out actions/docker/attest
+  # (+ actions/build/signer/vault-transit) the same way.
+  .github/workflows/docker-image-attest.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
+  .github/workflows/docker-scan-attest.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
+  .github/workflows/vionix-signing-canary.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'

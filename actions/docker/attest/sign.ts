@@ -16,15 +16,20 @@
 // env: MODE, SUBJECT (<image>@sha256:…), BUILD_IDENTITY (provenance), VULN_PREDICATE (vuln),
 //      TRANSIT_KEY, TRANSIT_PATH, VAULT_ADDR, VAULT_TOKEN (vault-action outputToken — never exported),
 //      VAULT_CACERT (optional PEM path), SBOM_FILE (optional SPDX JSON), SIGNER_WORKFLOW,
-//      OIDC_AUDIENCE, ORG, COSIGN_REPOSITORY (optional: store signatures/attestations elsewhere)
-// outputs: signed, key-ref, public-key-b64, builder-id, provenance-file
+//      OIDC_AUDIENCE, ORG, COSIGN_REPOSITORY (optional: store signatures/attestations elsewhere),
+//      TLOG (none | public | private; default none = today's behaviour), REKOR_URL, REPO_VISIBILITY,
+//      PUBLIC_KEY (optional pinned PEM: file path or https URL — a mismatch with the Vault key refuses BEFORE
+//      signing, and the round trip verifies with it)
+// The tlog rules, cosign flags and pinned-key loading are the vault-transit signer's (plan Task 1.5).
+// outputs: signed, key-ref, public-key-b64, builder-id, provenance-file, sbom-attested
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { buildProvenance, claimsFrom, decodeJwtClaims } from "./provenance.ts";
 import { bindProblems, decodeIdentity } from "./identity.ts";
-import { admissionCue, cosignMajor, signFlags, verifyFlags } from "./policy.ts";
+import { admissionCue, cosignMajor, cosignVersionProblem, decideTlog, signFlags, verifyFlags, type Tlog } from "./policy.ts";
+import { loadPublicKey, sameKey } from "../../build/signer/vault-transit/keys.ts";
 import type { Ctx } from "./types.ts";
 
 function revokeSelf(addr: string, token: string, caFile: string): Promise<number> {
@@ -73,35 +78,49 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
       if (!predicateFile || !existsSync(predicateFile)) throw new Error(`mode vuln needs VULN_PREDICATE (a scan result file), got '${predicateFile}'`);
     }
 
+    const tlog = ((e.TLOG || "none").trim() || "none") as Tlog;
+    const rekorUrl = (e.REKOR_URL || "").trim();
+    const td = decideTlog({ tlog, repoVisibility: e.REPO_VISIBILITY || "", rekorUrl }); // defence in depth: plan.ts already refused
+    if (!td.ok) throw new Error(`refused: ${td.reason}`);
     const major = cosignMajor((await exec.getExecOutput("cosign", ["version", "--json"], { silent: true, ignoreReturnCode: true })).stdout);
+    const vp = cosignVersionProblem(major, tlog);
+    if (vp) throw new Error(`refused: ${vp}`);
     const keyRef = `hashivault://${key}`;
     const env: Record<string, string> = { ...(e as Record<string, string>), TRANSIT_SECRET_ENGINE_PATH: e.TRANSIT_PATH || "transit" };
     if (e.VAULT_CACERT) env.VAULT_CACERT = e.VAULT_CACERT;
-    const sf = signFlags(major);
+    const sf = signFlags(major, tlog, rekorUrl);
     const sbom = e.SBOM_FILE || "";
 
-    core.info(`🔏 cosign v${major || "?"}: ${mode} attestation for ${subject} with ${keyRef} (no tlog)`);
+    // The Vault key's PUBLIC half, before anything is signed: a pinned key that is not it refuses here (no stray
+    // signature), and the round trip below verifies with the pinned key.
+    const pub = (await exec.getExecOutput("cosign", ["public-key", "--key", keyRef], { env, silent: true })).stdout.trim();
+    if (!pub.includes("BEGIN PUBLIC KEY")) throw new Error(`cosign public-key returned no PEM for ${keyRef}`);
+    const pinned = (e.PUBLIC_KEY || "").trim() ? await loadPublicKey((e.PUBLIC_KEY || "").trim()) : "";
+    if (pinned && !sameKey(pinned, pub)) throw new Error(`the pinned public key does not match ${keyRef} — refusing to sign with a key the verifier will not accept`);
+
+    let sbomAttested = false;
+    core.info(`🔏 cosign v${major || "?"}: ${mode} attestation for ${subject} with ${keyRef} (tlog ${tlog})`);
     if (mode === "provenance") {
       await exec.exec("cosign", ["sign", ...sf, "--recursive", "--key", keyRef, subject], { env });
       await exec.exec("cosign", ["attest", ...sf, "--key", keyRef, "--type", "slsaprovenance1", "--predicate", predicateFile, subject], { env });
       if (sbom && existsSync(sbom)) {
         await exec.exec("cosign", ["attest", ...sf, "--key", keyRef, "--type", "spdxjson", "--predicate", sbom, subject], { env });
+        sbomAttested = true;
       } else core.notice("no SBOM file — SBOM attestation skipped");
     } else {
       await exec.exec("cosign", ["attest", ...sf, "--key", keyRef, "--type", "vuln", "--predicate", predicateFile, subject], { env });
     }
 
-    // Round trip with the PUBLIC half only, exactly like admission.
-    const pub = (await exec.getExecOutput("cosign", ["public-key", "--key", keyRef], { env, silent: true })).stdout.trim();
-    if (!pub.includes("BEGIN PUBLIC KEY")) throw new Error(`cosign public-key returned no PEM for ${keyRef}`);
+    // Round trip with the PUBLIC half only (the pinned key when given), exactly like admission.
     const pubFile = join(tmp, "cosign.pub");
-    writeFileSync(pubFile, pub + "\n");
-    const vf = verifyFlags(major);
+    writeFileSync(pubFile, pinned || pub + "\n");
+    const vf = verifyFlags(major, tlog, rekorUrl);
     if (mode === "provenance") {
       const cueFile = join(tmp, "approved-build.cue");
       writeFileSync(cueFile, admissionCue({ org: e.ORG || self.repository.split("/")[0], signerWorkflow: signer || builder.replace(/^https?:\/\/[^/]+\//, "").split("@")[0] }));
       await exec.exec("cosign", ["verify", "--key", pubFile, ...vf, subject], { silent: true });
       await exec.exec("cosign", ["verify-attestation", "--key", pubFile, ...vf, "--type", "slsaprovenance1", "--policy", cueFile, subject], { silent: true });
+      if (sbomAttested) await exec.exec("cosign", ["verify-attestation", "--key", pubFile, ...vf, "--type", "spdxjson", subject], { silent: true });
     } else {
       await exec.exec("cosign", ["verify-attestation", "--key", pubFile, ...vf, "--type", "vuln", subject], { silent: true });
     }
@@ -111,15 +130,16 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
     core.setOutput("public-key-b64", Buffer.from(pub + "\n").toString("base64"));
     core.setOutput("builder-id", builder);
     core.setOutput("provenance-file", mode === "provenance" ? predicateFile : "");
+    core.setOutput("sbom-attested", String(sbomAttested));
     await core.summary.addRaw([
       `### 🔏 Vault Transit ${mode === "provenance" ? "signature + SLSA provenance" : "vulnerability attestation"}`,
       "",
       "| | |", "|---|---|",
       `| Subject | \`${subject}\` |`,
       `| Key | \`${keyRef}\` (Vault Transit — private half never leaves Vault) |`,
-      `| Attestations | ${mode === "provenance" ? `\`slsaprovenance1\`${sbom && existsSync(sbom) ? ", `spdxjson`" : ""}` : "`vuln`"} — no transparency log (Rekor) |`,
+      `| Attestations | ${mode === "provenance" ? `\`slsaprovenance1\`${sbomAttested ? ", `spdxjson`" : ""}` : "`vuln`"} — ${tlog === "none" ? "no transparency log (Rekor)" : tlog === "public" ? "public Rekor" : `private Rekor \`${rekorUrl}\``} |`,
       ...(builder ? [`| Builder | \`${builder}\` (the build job's identity, bound to this run) |`] : []),
-      `| Round trip | ✅ verified with the exported public key${mode === "provenance" ? " + the approved-build CUE" : ""} |`,
+      `| Round trip | ✅ verified with ${pinned ? "the pinned public key" : "the exported public key (not pinned)"}${mode === "provenance" ? ` + the approved-build CUE${sbomAttested ? " + the SBOM attestation" : ""}` : ""} |`,
       "", "<details><summary>public key</summary>", "", "```", pub, "```", "</details>", "",
     ].join("\n")).write();
   } catch (err) {

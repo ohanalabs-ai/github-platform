@@ -18,6 +18,20 @@ exported public key. The composite behind
 | `verify.ts` | the 🛡️ verify job's re-verification with **no Vault access** (public key + registry only) |
 | `*.test.ts` | `node --test actions/docker/attest/*.test.ts` (run by `actions-typescript-selftest.yaml`) |
 
+**Shared rules (plan Task 1.5).** The transparency-log rules, the cosign flag sets and pinned-key loading
+are those of the Vault Transit signer:
+[`build/signer/vault-transit/policy.ts`](../../build/signer/vault-transit/policy.ts) (`decideTlog`,
+`signFlags`, `verifyFlags`, `cosignVersionProblem`) and `keys.ts` (`loadPublicKey`, `sameKey`). Every sparse
+checkout of this directory must therefore also check out `actions/build/signer/vault-transit`.
+
+- `tlog` defaults to `none`, which keeps today's flags byte for byte. `public` is allowed on public repositories
+  only; `private` needs a non-public `rekor-url`. `plan.ts` refuses before the Vault login, and `sign.ts`
+  checks again. An unknown cosign version with a tlog other than `none` is refused.
+- `public-key` (pinned): `sign.ts` reads Vault's public key **before** signing and refuses on a mismatch. The
+  round trip, and `verify.ts` via `PINNED_PUBLIC_KEY`, verify with the pinned key.
+- The SPDX SBOM attestation is verified (`verify-attestation --type spdxjson`) in the round trip and in the
+  verify job (`SBOM_ATTESTED`).
+
 **Vault side** (planeo-infra `vault/clusters/platform-aws-eks-use1-prd/`): the org-wide
 `JWTOIDCAuthEngineRole` `gha-<org>-image-signer` (bound to the org's numeric `repository_owner_id`,
 `main|develop`, `push|workflow_dispatch`; **no** `job_workflow_ref`, so the attest reusable may sign;

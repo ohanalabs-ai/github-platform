@@ -87,6 +87,18 @@ on:
         description: "Default: <owner>-ci-images."
         type: string
         default: ""
+      tlog:
+        description: "Transparency log of the stamp: none (default — today's behaviour) | public (public repositories only) | private (rekor-url)."
+        type: string
+        default: none
+      rekor-url:
+        description: "tlog private: the private Rekor's https URL."
+        type: string
+        default: ""
+      public-key:
+        description: "Optional pinned public key of the transit key (an https URL, or a path in this repository) — see docker-image-attest.yaml."
+        type: string
+        default: ""
       signing-refs:
         description: Refs that get the stamp (comma-separated; exact or trailing-* prefix).
         type: string
@@ -152,6 +164,9 @@ jobs:
       vault-role: ${{ inputs.vault-role != '' && inputs.vault-role || format('gha-{0}-image-signer', github.repository_owner) }}
       transit-key: ${{ inputs.transit-key != '' && inputs.transit-key || format('{0}-ci-images', github.repository_owner) }}
       signing-refs: ${{ inputs.signing-refs }}
+      tlog: ${{ inputs.tlog }}
+      rekor-url: ${{ inputs.rekor-url }}
+      public-key: ${{ inputs.public-key }}
       join-tailscale: ${{ inputs.join-tailscale }}
       tailscale-oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
       tailscale-audience: ${{ inputs.tailscale-audience }}
@@ -175,6 +190,7 @@ jobs:
           sparse-checkout: |
             actions/docker/scan-attest
             actions/docker/attest
+            actions/build/signer/vault-transit
           persist-credentials: false
       - name: 📋 classify + render (public provenance vs Planeo deploy stamp)
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
