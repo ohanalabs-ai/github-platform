@@ -7,7 +7,7 @@
 // Mapping, one or more entries per line, each ended by `;` (the familiar vault-action form):
 //   <kv-v2 path> <key> | <ENV_NAME> ;
 //   planeo/data/clouds/aws/eks/platform/artifact-keeper/automation api_token | AK_TOKEN ;
-import { request as httpsRequest } from "node:https";
+import { Vault, VaultError, caHttp, fetchHttp, type Http } from "./client.ts";
 
 export interface Entry { path: string; key: string; env: string; line: number }
 
@@ -44,42 +44,9 @@ export function parseSecrets(text: string): Entry[] {
   return out;
 }
 
-export interface HttpRequest { method: "GET" | "POST"; url: string; headers: Record<string, string>; body?: string }
-export interface HttpResponse { status: number; json: unknown }
-export type Http = (req: HttpRequest) => Promise<HttpResponse>;
-
-const parseJson = (t: string): unknown => { try { return t ? JSON.parse(t) : null; } catch { return null; } };
-
-/** global fetch (public CAs). */
-export const fetchHttp: Http = async (req) => {
-  const r = await fetch(req.url, { method: req.method, headers: req.headers, body: req.body });
-  return { status: r.status, json: parseJson(await r.text()) };
-};
-
-/** node:https with a CA bundle (global fetch takes no per-request CA without an npm dependency). */
-export function caHttp(ca: string): Http {
-  return (req) => new Promise((resolve, reject) => {
-    const u = new URL(req.url);
-    if (u.protocol !== "https:") return reject(new Error("ca-certificate needs an https url"));
-    const r = httpsRequest(u, { method: req.method, headers: req.headers, ca, timeout: 30000 }, (res) => {
-      let data = "";
-      res.setEncoding("utf8");
-      res.on("data", (c) => { data += c; });
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, json: parseJson(data) }));
-    });
-    r.on("timeout", () => r.destroy(new Error("timed out")));
-    r.on("error", (e) => reject(new Error(`request to ${u.host}${u.pathname} failed: ${e.message}`)));
-    if (req.body) r.write(req.body);
-    r.end();
-  });
-}
-
-/** Vault's error messages (never values) for a failed call. */
-function vaultErrors(json: unknown): string {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const e = (json as any)?.errors;
-  return Array.isArray(e) && e.length ? `: ${e.map(String).join("; ").slice(0, 300)}` : "";
-}
+// The HTTP shape, the transports and the login/revoke live in the shared client (client.ts); re-exported so
+// callers and tests that import them from here keep working.
+export { caHttp, fetchHttp, type Http, type HttpRequest, type HttpResponse } from "./client.ts";
 
 export function stringValue(v: unknown): string {
   return typeof v === "string" ? v : JSON.stringify(v);
@@ -107,17 +74,10 @@ export async function fetchSecrets(o: FetchOptions): Promise<FetchResult> {
   if (!o.role) throw new Error("role is required");
   const mount = (o.mount || "jwt").replace(/^\/+|\/+$/g, "");
   if (!MOUNT_RE.test(mount) || mount.split("/").some((x) => x === "." || x === "..")) throw new Error(`invalid auth mount ${JSON.stringify(o.mount)}`);
-  const base = o.url.replace(/\/+$/, "");
-  const ns: Record<string, string> = o.namespace ? { "X-Vault-Namespace": o.namespace } : {};
+  // allowHttp: this action has always accepted http:// (the check above); the client enforces https elsewhere.
+  const vault = new Vault(o.url, { http: o.http, namespace: o.namespace, allowHttp: true, onToken: o.onToken });
+  await vault.login(mount, o.role, o.jwt); // throws "Vault login to auth/<mount> with role <role> failed (HTTP n): …"
 
-  const login = await o.http({ method: "POST", url: `${base}/v1/auth/${mount}/login`, headers: { "Content-Type": "application/json", ...ns }, body: JSON.stringify({ role: o.role, jwt: o.jwt }) });
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const token = (login.json as any)?.auth?.client_token;
-  if (login.status !== 200 || typeof token !== "string" || !token)
-    throw new Error(`Vault login to auth/${mount} with role ${o.role} failed (HTTP ${login.status})${vaultErrors(login.json)}`);
-  o.onToken(token);
-
-  const auth = { "X-Vault-Token": token, ...ns };
   const read: Entry[] = [];
   const result: FetchResult = { read, revoked: false, revokeError: "", error: "" };
   try {
@@ -125,7 +85,7 @@ export async function fetchSecrets(o: FetchOptions): Promise<FetchResult> {
     for (const e of o.entries) {
       let data = cache.get(e.path);
       if (!data) {
-        const r = await o.http({ method: "GET", url: `${base}/v1/${e.path}`, headers: auth });
+        const r = await vault.request("GET", e.path);
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const d = (r.json as any)?.data?.data;
         if (r.status !== 200 || !d || typeof d !== "object") throw new Error(`read ${e.path} failed (HTTP ${r.status})${r.status === 403 ? ": the role's policy does not grant it" : r.status === 404 ? ": no such secret" : ""}`);
@@ -140,11 +100,10 @@ export async function fetchSecrets(o: FetchOptions): Promise<FetchResult> {
     result.error = (err as Error).message;
   } finally {
     try {
-      const r = await o.http({ method: "POST", url: `${base}/v1/auth/token/revoke-self`, headers: auth });
-      result.revoked = r.status === 204 || r.status === 200;
-      if (!result.revoked) result.revokeError = `HTTP ${r.status}`;
+      await vault.revokeSelf();
+      result.revoked = true;
     } catch (err) {
-      result.revokeError = (err as Error).message;
+      result.revokeError = err instanceof VaultError && err.status ? `HTTP ${err.status}` : (err as Error).message;
     }
   }
   return result;

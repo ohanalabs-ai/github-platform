@@ -10,3 +10,10 @@
 The config-stream actions and `revoke-token` need a prior `hashicorp/vault-action` login with `exportToken: true` (`VAULT_ADDR` +
 `VAULT_TOKEN`; optional `VAULT_NAMESPACE`). Logic: [`lib/config-stream.ts`](lib/config-stream.ts), [`lib/fetch-secrets.ts`](lib/fetch-secrets.ts);
 tests: `node --test actions/secrets/vault/lib/*.test.ts`. The key value is never printed.
+
+**Shared client:** [`lib/client.ts`](lib/client.ts) is the one Vault HTTP client of the actions that do their
+own login (`fetch-secrets`, and the Transit signer
+[`actions/build/signer/vault-transit`](../../build/signer/vault-transit/)): `normalizeUrl` · `safePath` ·
+`caHttp` (PEM or base64 PEM) · `class Vault` (`login`, `revokeSelf`, `kvRead`, `kvWriteCas`, `transitKey`,
+`transitSign`) · `loginFromEnv` (masks the JWT and the client token before any log line). No npm dependency;
+the HTTP function is injectable, so its tests use a fake Vault.
