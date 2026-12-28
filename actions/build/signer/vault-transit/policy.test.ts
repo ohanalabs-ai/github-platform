@@ -1,7 +1,7 @@
 // node --test actions/build/signer/vault-transit/policy.test.ts — pure, no I/O.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cosignMajor, cosignVersionProblem, decide, isPublicSigstoreHost, parseRefs, refMatches, rekorUrlProblem, signFlags, tlogLink, verifyFlags, type DecideInput } from "./policy.ts";
+import { BUILDER_WORKFLOWS, cosignMajor, decideManualKey, signerWorkflows, cosignVersionProblem, decide, isPublicSigstoreHost, parseRefs, refMatches, rekorUrlProblem, signFlags, tlogLink, verifyFlags, type DecideInput } from "./policy.ts";
 
 const OK: DecideInput = { event: "push", ref: "refs/heads/main", repoVisibility: "public", tlog: "none", signingRefs: "main,develop", mode: "cosign" };
 const reason = (i: DecideInput) => { const d = decide(i); return d.ok ? "" : d.reason; };
@@ -120,4 +120,21 @@ test("I2 — an unknown cosign version refuses any tlog but none", () => {
     assert.equal(cosignVersionProblem(3, t), "");
   }
   assert.equal(cosignVersionProblem(0, "none"), "", "tlog none fails closed on its own (v3 rejects --tlog-upload=false without the signing-config flag)");
+});
+
+test("signerWorkflows: empty → all three builders; a subset is kept; anything else throws", () => {
+  assert.deepEqual(signerWorkflows(""), BUILDER_WORKFLOWS);
+  assert.equal(BUILDER_WORKFLOWS.length, 3);
+  const one = BUILDER_WORKFLOWS[2];
+  assert.deepEqual(signerWorkflows(` ${one} ,${one}`), [one]);
+  for (const bad of ["evil/x/.github/workflows/docker-multiarch-cicd.yaml", `${one},`, "ohanalabs-ai/github-platform/.github/workflows/vault-transit-sign.yaml", `${one}@refs/heads/main`])
+    assert.throws(() => signerWorkflows(bad), /can only be narrowed/, bad);
+});
+
+test("decideManualKey: the manual-sign key only behind the guard, the guard only with <owner>-manual-sign", () => {
+  assert.equal(decideManualKey({ owner: "planeodev", key: "planeodev-ci-images", manual: false }).ok, true);
+  assert.equal(decideManualKey({ owner: "planeodev", key: "planeodev-manual-sign", manual: true }).ok, true);
+  assert.equal(decideManualKey({ owner: "planeodev", key: "planeodev-manual-sign", manual: false }).ok, false);
+  assert.equal(decideManualKey({ owner: "planeodev", key: "other-manual-sign", manual: true }).ok, false);
+  assert.equal(decideManualKey({ owner: "planeodev", key: "planeodev-ci-images", manual: true }).ok, false);
 });

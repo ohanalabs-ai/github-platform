@@ -51,6 +51,7 @@ jobs:
       VAULT_URL: http://127.0.0.1:8200
       VAULT_ALLOW_HTTP: "true" # the dev server only; the actions refuse http:// otherwise
       SELFTEST_AUD: https://github.com/${{ github.repository }}/vault-selftest/${{ github.run_id }}
+      OWNER: ${{ github.repository_owner }} # the signer's key allow-list is per owner
     services:
       vault:
         image: hashicorp/vault:2.0.3@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54

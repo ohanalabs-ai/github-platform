@@ -10,13 +10,20 @@
 //   mode blob    cosign sign-blob --key hashivault://<key> --bundle <file> <file>, then cosign verify-blob.
 //   mode cosign  cosign sign <ref>@sha256:… (+ cosign attest per predicate), then cosign verify (+ verify-attestation).
 //
+// Mode manual (vault-transit-sign.yaml only, guard env VAULT_TRANSIT_SIGN_REUSABLE=manual): signs with
+// <owner>-manual-sign ONLY after provenance.ts verified, in the same login, that the subject was built by one of
+// our builder reusables — with the CI key's public half read from Vault (transit/keys/<owner>-ci-images). A
+// `*-manual-sign` key without the guard is refused. The guard is defence in depth and spoofable; the real
+// control is the Vault role's job_workflow_ref binding (README "Vault roles this needs").
+//
 // Verification uses the PINNED public key (input public-key: a file path or an https URL) when given — a key
 // that does not match the signing key fails the step — otherwise Vault's own public key, with a summary warning.
 // The Vault token reaches cosign ONLY through the child-process env of the sign/attest exec (never argv, never
 // exportVariable); the verify execs get no token at all.
 //
 // env: MODE SUBJECT SUBJECT_NAME VAULT_URL VAULT_AUTH_PATH VAULT_ROLE VAULT_AUDIENCE VAULT_CA_CERT TRANSIT_PATH
-//      TRANSIT_KEY TLOG REKOR_URL PUBLIC_KEY ATTEST_PREDICATES SIGNING_REFS EVENT_NAME REF REPO_VISIBILITY
+//      TRANSIT_KEY TLOG REKOR_URL PUBLIC_KEY ATTEST_PREDICATES SIGNING_REFS EVENT_NAME REF REPO_VISIBILITY OWNER
+//      (+ mode manual: VAULT_TRANSIT_SIGN_REUSABLE MANUAL_PROVENANCE MANUAL_SIGNER_WORKFLOWS GH_TOKEN)
 //      (+ GITHUB_REPOSITORY GITHUB_REF GITHUB_SHA GITHUB_RUN_ID GITHUB_WORKFLOW_REF for the statement; RUNNER_TEMP)
 // outputs: signature, key-version, public-key-b64, verified, tlog-index, bundle-path, statement-b64
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -25,7 +32,8 @@ import { tmpdir } from "node:os";
 import { decodeCa, loginFromEnv, type Http, type Vault } from "../../../secrets/vault/lib/client.ts";
 import { statement, validateSubject, verifyStatement, type Signer } from "../../../secrets/vault/lib/sign-digest.ts";
 import { loadPublicKey, sameKey } from "./keys.ts";
-import { cosignMajor, cosignVersionProblem, decide, signFlags, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
+import { ciKey, cosignMajor, cosignVersionProblem, decide, decideManualKey, MANUAL_GUARD_ENV, MANUAL_PROVENANCE, signerWorkflows, signFlags, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
+import { verifyProvenance } from "./provenance.ts";
 
 // Minimal shapes of what actions/github-script injects (type-only, erased at load time).
 export interface Core {
@@ -60,6 +68,12 @@ export interface Inputs {
   rekorUrl: string;
   publicKey: string;
   predicates: Predicate[];
+  owner: string; // lower-cased (key names)
+  org: string; // as given (provenance URLs)
+  /** mode manual (the reusable's guard env is set) */
+  manual: boolean;
+  manualProvenance: string;
+  manualWorkflows: string[];
 }
 
 const IMAGE_REF = /^[A-Za-z0-9][A-Za-z0-9._\-/:]*@sha256:[0-9a-f]{64}$/;
@@ -88,12 +102,26 @@ export function parseInputs(env: NodeJS.ProcessEnv): Inputs {
     if (!IMAGE_REF.test(subject)) throw new Error("subject must be pinned by digest for mode cosign: <registry>/<repo>@sha256:<64 hex> (a tag can move after signing)");
   } else if (!subject) throw new Error("subject (a file path) is required for mode blob");
   else if (subject.startsWith("-")) throw new Error("subject must not start with '-' (cosign would read it as a flag); prefix it with ./");
-  const transitKey = (env.TRANSIT_KEY || "").trim();
+  const owner = (env.OWNER || "").trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(owner)) throw new Error(`invalid OWNER ${JSON.stringify(env.OWNER || "")} (the repository owner)`);
+  const transitKey = (env.TRANSIT_KEY || "").trim() || ciKey(owner);
   if (!KEY.test(transitKey)) throw new Error(`invalid transit-key ${JSON.stringify(transitKey)}`);
   const predicates = parsePredicates(env.ATTEST_PREDICATES || "");
   if (predicates.length && mode !== "cosign") throw new Error("attest-predicates is only for mode cosign");
+  const manual = (env[MANUAL_GUARD_ENV] || "").trim() === "manual";
+  const mk = decideManualKey({ owner, key: transitKey, manual });
+  if (!mk.ok) throw new Error(`refused: ${mk.reason}`);
+  let manualProvenance = "";
+  let manualWorkflows: string[] = [];
+  if (manual) {
+    if (mode === "digest") throw new Error("mode manual signs as cosign | blob, not digest");
+    manualProvenance = (env.MANUAL_PROVENANCE || "").trim();
+    if (!(MANUAL_PROVENANCE as readonly string[]).includes(manualProvenance)) throw new Error(`mode manual needs manual-provenance: cosign | github (got ${JSON.stringify(manualProvenance)})`);
+    if (manualProvenance === "cosign" && mode !== "cosign") throw new Error("provenance cosign verifies an image attestation: sign as cosign, or use provenance github for a file");
+    manualWorkflows = signerWorkflows(env.MANUAL_SIGNER_WORKFLOWS || "");
+  }
   return {
-    mode, subject, subjectName, transitKey, predicates,
+    mode, subject, subjectName, transitKey, predicates, owner, org: (env.OWNER || "").trim(), manual, manualProvenance, manualWorkflows,
     transitPath: (env.TRANSIT_PATH || "transit").trim(),
     tlog: ((env.TLOG || "none").trim() || "none") as Tlog,
     rekorUrl: (env.REKOR_URL || "").trim(),
@@ -156,6 +184,8 @@ export interface Report {
   mode: string; subject: string; subjectName: string; key: string; transitPath: string; version: number;
   tlog: string; tlogIndex: string; rekorUrl: string; pinned: boolean; verified: boolean | null;
   revoked: boolean | null; error: string; bundle: string;
+  /** mode manual: "" (not manual) | the provenance check's outcome */
+  provenance: string;
 }
 
 export function summaryMarkdown(r: Report): string {
@@ -168,6 +198,7 @@ export function summaryMarkdown(r: Report): string {
     `| key | \`${r.transitPath}/keys/${r.key}\`${r.version ? ` v${r.version}` : ""} (Vault Transit; the private half never leaves Vault) |`,
     `| transparency log | ${r.tlog === "none" || !r.tlog ? "none" : `${r.tlog}${link ? ` — [entry ${r.tlogIndex}](${link})` : r.tlogIndex ? ` — entry ${r.tlogIndex}` : ""}`} |`,
     ...(r.bundle ? [`| bundle | \`${r.bundle}\` |`] : []),
+    ...(r.provenance ? [`| provenance (mode manual) | ${esc(r.provenance)} |`] : []),
     `| verified | ${r.verified === null ? "—" : r.verified ? "✅ yes" : "❌ NO"} with ${r.pinned ? "the pinned public key" : "Vault's public key"} |`,
     `| Vault token | ${r.revoked === null ? "not issued" : r.revoked ? "revoked ✅" : "⚠️ NOT revoked (expires with its TTL)"} |`,
   ];
@@ -181,7 +212,7 @@ export default async function run({ core, exec }: Ctx, deps: Deps = {}): Promise
     mode: (env.MODE || "").trim(), subject: (env.SUBJECT || "").trim(), subjectName: (env.SUBJECT_NAME || "").trim(),
     key: (env.TRANSIT_KEY || "").trim(), transitPath: (env.TRANSIT_PATH || "transit").trim(), version: 0,
     tlog: (env.TLOG || "none").trim(), tlogIndex: "", rekorUrl: (env.REKOR_URL || "").trim(), pinned: !!(env.PUBLIC_KEY || "").trim(),
-    verified: null, revoked: null, error: "", bundle: "",
+    verified: null, revoked: null, error: "", bundle: "", provenance: "",
   };
   for (const k of ["signature", "key-version", "public-key-b64", "tlog-index", "bundle-path", "statement-b64"]) core.setOutput(k, "");
   core.setOutput("verified", "false");
@@ -189,7 +220,12 @@ export default async function run({ core, exec }: Ctx, deps: Deps = {}): Promise
   try {
     const i = parseInputs(env);
     r.subject = i.subject;
+    r.key = i.transitKey;
     // 1. policy, before any Vault call
+    if (i.manual) {
+      r.provenance = "not checked";
+      if ((env.EVENT_NAME || "") !== "workflow_dispatch") throw new Error(`refused: mode manual is dispatched by hand (workflow_dispatch), not ${env.EVENT_NAME || "(no event)"}`);
+    }
     const pre = decide({ event: env.EVENT_NAME || "", ref: env.REF || "", repoVisibility: env.REPO_VISIBILITY || "", tlog: i.tlog, signingRefs: env.SIGNING_REFS || "", mode: i.mode, rekorUrl: i.rekorUrl });
     if (!pre.ok) throw new Error(`refused: ${pre.reason}`);
     if (i.mode === "blob" && !(existsSync(i.subject) && statSync(i.subject).isFile())) throw new Error(`subject ${i.subject} is not a file`);
@@ -223,6 +259,17 @@ export default async function run({ core, exec }: Ctx, deps: Deps = {}): Promise
     if (!latestPem) throw new Error(`transit/keys/${i.transitKey} v${k.latestVersion} has no public key`);
     if (pinned && !sameKey(pinned, latestPem))
       throw new Error(`the pinned public key does not match ${i.transitPath}/keys/${i.transitKey} v${k.latestVersion} — refusing to sign with a key the verifier will not accept`);
+
+    // 4. mode manual: our builder's provenance, verified with the CI key's public half FROM VAULT (same login)
+    if (i.manual) {
+      r.provenance = "❌ refused";
+      const ck = await vault.transitKey(i.transitPath, ciKey(i.owner));
+      const wf = await verifyProvenance(core, exec, {
+        kind: i.manualProvenance, subject: i.subject, signerMode: i.mode, org: i.org, workflows: i.manualWorkflows,
+        ciPem: ck.publicKeyPem(ck.latestVersion), major, tmp, baseEnv: cosignEnv(env, null, i.transitPath, ""), ghToken: env.GH_TOKEN || "",
+      });
+      r.provenance = `✅ built by \`${wf}\` (${i.manualProvenance}${i.manualProvenance === "cosign" ? `, ${i.transitPath}/keys/${ciKey(i.owner)} v${ck.latestVersion} from Vault` : ""})`;
+    }
 
     let verified: boolean;
     if (i.mode === "digest") {

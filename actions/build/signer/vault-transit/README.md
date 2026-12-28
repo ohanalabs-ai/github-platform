@@ -47,21 +47,61 @@ Outputs: `signature`, `key-version`, `public-key-b64`, `verified`, `tlog-index`,
   - CI modes (`cosign`, `blob`, `digest`) use `<owner>-ci-images` unless `transit-key` says otherwise.
     A `*-manual-sign` key is refused there.
   - `mode: manual` needs `workflow_dispatch` and always signs with `<owner>-manual-sign`.
-- **🔏 sign**: an optional tailnet join, the registry login (cosign), the subject artifact (blob), the
-  provenance check (manual), then this action, then the bundle uploaded as an artifact (blob).
+- **🔏 sign**: an optional tailnet join, the registry login (cosign), the subject artifact (blob), then this
+  action (in mode manual it runs the provenance check first, in the same Vault login), then the bundle uploaded
+  as an artifact (blob).
 - **📋 summary** runs `if: always()`.
 
 **`mode: manual`** implements owner decision 3, sign on demand, addons style. The caller repository dispatches
-it for an artifact our builder made. `provenance.ts` refuses to go on unless the subject carries the builder's
-provenance, checked one of two ways:
+it for an artifact our builder made. After the Vault login and before anything is signed, the signer
+(`sign.ts` → `provenance.ts`) refuses to go on unless the subject carries the builder's provenance, checked one
+of two ways:
 
-- `provenance: cosign` (an image): `cosign verify-attestation --type slsaprovenance1` with the **pinned** public
-  key of `<owner>-ci-images` (`provenance-public-key`) and the org's approved-build CUE, the same one admission
-  uses (`docker/attest/policy.ts` `admissionCue`).
-- `provenance: github`: `gh attestation verify --owner <org> --signer-workflow <builder>`.
+- `provenance: cosign` (an image): `cosign verify-attestation --type slsaprovenance1` with the public key of
+  `<owner>-ci-images` and the org's approved-build CUE, the same one admission uses (`docker/attest/policy.ts`
+  `admissionCue`). The key is **not** a caller input: the signer reads `transit/keys/<owner>-ci-images` (latest
+  version, PEM) from Vault in the same login.
+- `provenance: github`: `gh attestation verify --owner <org> --signer-workflow <builder>`, with the job's
+  `GITHUB_TOKEN` in the env of that `gh` call only.
+
+The builder is an **allow-list** (`policy.ts` `BUILDER_WORKFLOWS`):
+`ohanalabs-ai/github-platform/.github/workflows/{docker-multiarch-cicd,oci-build-cicd,helm-chart-cicd}.yaml`.
+The `signer-workflows` input may narrow it, never widen it; any other entry is refused before the Vault login.
+Each allowed builder is tried in turn.
 
 Only then does it sign, with `<owner>-manual-sign` (Review Focus 1: that key must never satisfy the cluster's
 "built by CI" authority).
+
+The composite refuses any `*-manual-sign` key unless the env `VAULT_TRANSIT_SIGN_REUSABLE=manual` is set, which
+`vault-transit-sign.yaml` sets on its signer step in mode manual only. **That guard is defence in depth, and it
+is spoofable**: any workflow can set an env var before calling the composite. The real control is Vault-side:
+the role `gha-<owner>-manual-signer` is bound to the reusable's `job_workflow_ref` (next section).
+
+## Vault roles this needs
+
+These roles live in planeo-infra; this repository does not create them.
+
+**`gha-<owner>-manual-signer`** (mode manual):
+
+```hcl
+bound_claims_type = "glob"
+bound_claims = {
+  repository_owner = "<owner>"
+  job_workflow_ref = "ohanalabs-ai/github-platform/.github/workflows/vault-transit-sign.yaml@refs/heads/main"
+  event_name       = "workflow_dispatch"
+}
+# policy
+path "transit/sign/<owner>-manual-sign"   { capabilities = ["update"] }
+path "transit/sign/<owner>-manual-sign/*" { capabilities = ["update"] }
+path "transit/keys/<owner>-manual-sign"   { capabilities = ["read"] }
+path "transit/keys/<owner>-ci-images"     { capabilities = ["read"] }  # the provenance check, see below
+```
+
+Pending in planeo-infra: the `read` grant on `transit/keys/<owner>-ci-images` for this role. Without it the
+provenance check fails closed (HTTP 403 on the key read) and nothing is signed.
+
+**`gha-<owner>-image-signer`** (CI modes): see the key allow-list under Policy.
+
 
 **Self-test:** [`.github/workflows/vault-selftest.yaml`](../../../../.github/workflows/vault-selftest.yaml) runs
 against a dev-mode Vault service container with real GitHub OIDC tokens. It covers:
@@ -144,6 +184,9 @@ cosign:
 - `mode: digest` with RSA or Ed25519 keys. Transit RSA defaults to PSS, while `verifyStatement` checks
   ECDSA/PKCS#1 v1.5 over SHA-256, so such a key would fail verification. Use the org's ECDSA keys.
 
-The end-to-end check is `vault-selftest.yaml`. It has not run yet: it runs on the PR.
+Mode manual (`vault-transit-sign.yaml`, `provenance.ts`, the CI key read for the provenance check) has only run
+against the fake Vault and fake cosign/gh of `sign.test.ts`.
+
+The end-to-end check is `vault-selftest.yaml`.
 
 Tests: `node --test actions/build/signer/vault-transit/*.test.ts`.

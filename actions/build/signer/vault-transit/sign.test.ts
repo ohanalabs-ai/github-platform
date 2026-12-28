@@ -23,7 +23,7 @@ const pemFile = (name: string, pem: string) => { const f = join(TMP, name); writ
 const BLOB = pemFile("release.tar.gz", "the release bytes");
 const PRED = pemFile("provenance.json", "{}");
 
-interface FakeVaultOpts { reportPem?: string; signWith?: KeyObject; signStatus?: number; keyFlags?: Record<string, unknown>; version?: number }
+interface FakeVaultOpts { reportPem?: string; signWith?: KeyObject; signStatus?: number; keyFlags?: Record<string, unknown>; version?: number; extraKeys?: Record<string, string> }
 function fakeVault(o: FakeVaultOpts = {}) {
   const calls: HttpRequest[] = [];
   const version = o.version ?? 2;
@@ -39,6 +39,10 @@ function fakeVault(o: FakeVaultOpts = {}) {
       return { status: 200, json: { data: { signature: `vault:v${version}:${cryptoSign("sha256", input, o.signWith ?? A.priv).toString("base64")}` } } };
     }
     if (p === "POST /v1/auth/token/revoke-self") return { status: 204, json: null };
+    // other keys (mode manual: <owner>-manual-sign signs; <owner>-ci-images is read for the provenance check)
+    const km = /^GET \/v1\/transit\/keys\/(.+)$/.exec(p);
+    if (km && o.extraKeys?.[km[1]] !== undefined)
+      return { status: 200, json: { data: { type: "ecdsa-p256", exportable: false, allow_plaintext_backup: false, latest_version: 1, keys: { "1": { public_key: o.extraKeys[km[1]] } } } } };
     return { status: 404, json: { errors: [] } };
   };
   return { http, calls, paths: () => calls.map((c) => `${c.method} ${new URL(c.url).pathname}`) };
@@ -46,7 +50,7 @@ function fakeVault(o: FakeVaultOpts = {}) {
 
 interface ExecCall { cmd: string; args: string[]; env: Record<string, string>; keyFile?: string }
 /** A fake cosign. `signedBy`: the PEM of the key that "really" signed — verify then checks the --key file against it (a real two-key check). */
-function fakeExec(o: { fail?: Record<string, number>; stderr?: Record<string, string>; stdout?: Record<string, string>; version?: string; signedBy?: string } = {}) {
+function fakeExec(o: { fail?: Record<string, number>; stderr?: Record<string, string>; stdout?: Record<string, string>; version?: string; signedBy?: string; attestedBy?: string; files?: Record<string, string>[] } = {}) {
   const calls: ExecCall[] = [];
   return {
     calls,
@@ -55,6 +59,13 @@ function fakeExec(o: { fail?: Record<string, number>; stderr?: Record<string, st
         const call: ExecCall = { cmd, args, env: opts.env ?? {} };
         calls.push(call);
         if (args[0] === "version") return { exitCode: 0, stdout: o.version ?? '{"gitVersion":"v3.1.3"}', stderr: "" };
+        if (args.includes("--policy")) {
+          // mode manual's provenance check: the attestation was "really" made by attestedBy
+          call.keyFile = readFileSync(args[args.indexOf("--key") + 1], "utf8");
+          o.files?.push({ key: call.keyFile, policy: readFileSync(args[args.indexOf("--policy") + 1], "utf8") });
+          if (o.attestedBy !== undefined && !sameKey(call.keyFile, o.attestedBy)) return { exitCode: 1, stdout: "", stderr: "Error: no matching attestations: none of the attestations matched the predicate type" };
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
         if (args[0]?.startsWith("verify") && args.includes("--key")) {
           call.keyFile = readFileSync(args[args.indexOf("--key") + 1], "utf8");
           if (o.signedBy !== undefined && !sameKey(call.keyFile, o.signedBy)) return { exitCode: 1, stdout: "", stderr: "Error: no matching signatures: invalid signature when validating ASN.1 encoded signature" };
@@ -83,10 +94,10 @@ function fakeCore() {
   return { core, order, out, summary, auds, failed: () => failed };
 }
 
-const KEYS = ["MODE", "SUBJECT", "SUBJECT_NAME", "VAULT_URL", "VAULT_AUTH_PATH", "VAULT_ROLE", "VAULT_AUDIENCE", "VAULT_CA_CERT", "VAULT_NAMESPACE", "VAULT_TOKEN", "TRANSIT_PATH", "TRANSIT_KEY", "TLOG", "REKOR_URL", "PUBLIC_KEY", "ATTEST_PREDICATES", "SIGNING_REFS", "EVENT_NAME", "REF", "REPO_VISIBILITY", "RUNNER_TEMP", "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_WORKFLOW_REF", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"];
+const KEYS = ["MODE", "SUBJECT", "SUBJECT_NAME", "VAULT_URL", "VAULT_AUTH_PATH", "VAULT_ROLE", "VAULT_AUDIENCE", "VAULT_CA_CERT", "VAULT_NAMESPACE", "VAULT_TOKEN", "TRANSIT_PATH", "TRANSIT_KEY", "TLOG", "REKOR_URL", "PUBLIC_KEY", "ATTEST_PREDICATES", "SIGNING_REFS", "EVENT_NAME", "REF", "REPO_VISIBILITY", "RUNNER_TEMP", "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_WORKFLOW_REF", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "OWNER", "VAULT_TRANSIT_SIGN_REUSABLE", "MANUAL_PROVENANCE", "MANUAL_SIGNER_WORKFLOWS", "GH_TOKEN"];
 const BASE = {
   VAULT_URL: "https://vault.platform.example", VAULT_ROLE: "gha-planeodev-image-signer", VAULT_AUTH_PATH: "github-jwt",
-  TRANSIT_KEY: "planeodev-ci-images", TRANSIT_PATH: "transit", TLOG: "none", SIGNING_REFS: "main,develop",
+  TRANSIT_KEY: "planeodev-ci-images", TRANSIT_PATH: "transit", TLOG: "none", SIGNING_REFS: "main,develop", OWNER: "planeodev",
   EVENT_NAME: "push", REF: "refs/heads/main", REPO_VISIBILITY: "public", RUNNER_TEMP: TMP,
   GITHUB_REPOSITORY: "planeodev/docker-voting-app-example", GITHUB_REF: "refs/heads/main", GITHUB_SHA: "c".repeat(40), GITHUB_RUN_ID: "42",
   GITHUB_WORKFLOW_REF: "planeodev/docker-voting-app-example/.github/workflows/ci.yaml@refs/heads/main",
@@ -344,7 +355,7 @@ test("a private CA reaches cosign as a VAULT_CACERT file in the child env", asyn
 });
 
 test("parseInputs: modes, digest-pinned images, blob path, predicates only for cosign, key name", () => {
-  const base = { TRANSIT_KEY: "k" };
+  const base = { TRANSIT_KEY: "k", OWNER: "planeodev" };
   assert.throws(() => parseInputs({ ...base, MODE: "sbom" }), /mode must be/);
   assert.throws(() => parseInputs({ ...base, MODE: "cosign", SUBJECT: "ghcr.io/o/i:1.0" }), /pinned by digest/);
   assert.throws(() => parseInputs({ ...base, MODE: "cosign", SUBJECT: `ghcr.io/o/i@${D} --x` }), /pinned by digest/);
@@ -352,7 +363,7 @@ test("parseInputs: modes, digest-pinned images, blob path, predicates only for c
   assert.throws(() => parseInputs({ ...base, MODE: "blob", SUBJECT: "" }), /file path/);
   assert.throws(() => parseInputs({ ...base, MODE: "blob", SUBJECT: "--output-signature=/tmp/x" }), /must not start with '-'/);
   assert.throws(() => parseInputs({ ...base, MODE: "blob", SUBJECT: "f", ATTEST_PREDICATES: "spdxjson=x" }), /only for mode cosign/);
-  assert.throws(() => parseInputs({ MODE: "blob", SUBJECT: "f", TRANSIT_KEY: "../k" }), /invalid transit-key/);
+  assert.throws(() => parseInputs({ MODE: "blob", SUBJECT: "f", TRANSIT_KEY: "../k", OWNER: "planeodev" }), /invalid transit-key/);
   assert.equal(parseInputs({ ...base, MODE: "cosign", SUBJECT: `oci://${IMAGE}` }).subject, IMAGE);
   assert.equal(parseInputs({ ...base, MODE: "blob", SUBJECT: "f" }).tlog, "none");
   assert.deepEqual(parsePredicates("slsaprovenance1=a.json, spdxjson=b.json\nhttps://example.com/p/v1=c.json"), [
@@ -392,9 +403,114 @@ test("helpers: cosignEnv strips tokens unless asked, argv builders, tlogIndex", 
   for (const k of ["COSIGN_PASSWORD", "INPUT_GITHUB-TOKEN", "ACTIONS_RUNTIME_TOKEN", "GITHUB_TOKEN"]) assert.equal(cosignEnvAllowed(k), false, k);
   const w = cosignEnv({ PATH: "/bin" }, { url: "https://v", token: "tok", namespace: "ns" }, "transit-x", "/ca.pem");
   assert.deepEqual(w, { PATH: "/bin", VAULT_ADDR: "https://v", VAULT_TOKEN: "tok", TRANSIT_SECRET_ENGINE_PATH: "transit-x", VAULT_NAMESPACE: "ns", VAULT_CACERT: "/ca.pem" });
-  const i = parseInputs({ MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "k", TLOG: "none" });
+  const i = parseInputs({ MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "k", TLOG: "none", OWNER: "planeodev" });
   assert.deepEqual(signArgs(i, 2, ""), [["sign", "--yes", "--tlog-upload=false", "--key", "hashivault://k", IMAGE]]);
   assert.deepEqual(verifyArgs(i, 2, "/p.pub", ""), [["verify", "--key", "/p.pub", "--insecure-ignore-tlog=true", IMAGE]]);
   assert.equal(tlogIndex("tlog entry created with index: 12"), "12");
   assert.equal(tlogIndex("nothing"), "");
+});
+
+// ── mode manual (C1): the provenance key comes from Vault; builders are an allow-list; the manual key needs the guard
+const C = keyPair();
+const MANUAL = {
+  MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "planeodev-manual-sign", VAULT_ROLE: "gha-planeodev-manual-signer",
+  VAULT_TRANSIT_SIGN_REUSABLE: "manual", MANUAL_PROVENANCE: "cosign", EVENT_NAME: "workflow_dispatch",
+};
+const MV = () => fakeVault({ extraKeys: { "planeodev-manual-sign": B.pem } });
+
+test("manual: provenance verified with the CI key READ FROM VAULT (same login), then the manual key signs", async () => {
+  const v = MV();
+  const c = fakeCore();
+  const files: Record<string, string>[] = [];
+  const x = fakeExec({ attestedBy: A.pem, signedBy: B.pem, files });
+  await withEnv(MANUAL, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+  assert.equal(c.failed(), "");
+  assert.deepEqual(v.paths(), ["POST /v1/auth/github-jwt/login", "GET /v1/transit/keys/planeodev-manual-sign", "GET /v1/transit/keys/planeodev-ci-images", "POST /v1/auth/token/revoke-self"]);
+  const ops = x.calls.map((cl) => cl.args[0]);
+  assert.deepEqual(ops, ["version", "verify-attestation", "sign", "verify"], "the provenance check runs before anything is signed");
+  assert.ok(sameKey(files[0].key, A.pem), "the CI key's public half from Vault, not a caller input");
+  assert.match(files[0].policy, /docker-multiarch-cicd\\\\.yaml@/);
+  assert.equal(x.calls[1].env.VAULT_TOKEN, undefined, "no Vault token in the provenance exec");
+  assert.ok(x.calls[2].args.includes("hashivault://planeodev-manual-sign"));
+  assert.match(c.summary.join(""), /provenance \(mode manual\) \| ✅ built by/);
+});
+
+test("manual: an attestation made with a foreign key is refused — nothing is signed, the token is revoked", async () => {
+  const v = MV();
+  const c = fakeCore();
+  const x = fakeExec({ attestedBy: C.pem, signedBy: B.pem });
+  await withEnv(MANUAL, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+  assert.match(c.failed(), /does not carry the provenance \(cosign\) of an allowed builder/);
+  assert.equal(x.calls.filter((cl) => cl.args[0] === "verify-attestation").length, 3, "each allowed builder is tried");
+  assert.ok(!x.calls.some((cl) => cl.args[0] === "sign"));
+  assert.ok(v.paths().includes("POST /v1/auth/token/revoke-self"));
+  assert.doesNotMatch(c.summary.join(""), /none of the attestations/, "stderr stays in the log");
+});
+
+test("manual: signer-workflows may narrow the builder list, never widen it", async () => {
+  const one = "ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml";
+  const v = MV();
+  const c = fakeCore();
+  const files: Record<string, string>[] = [];
+  const x = fakeExec({ attestedBy: C.pem, files });
+  await withEnv({ ...MANUAL, MANUAL_SIGNER_WORKFLOWS: one }, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+  assert.equal(files.length, 1);
+  assert.match(files[0].policy, /oci-build-cicd/);
+  for (const wf of ["evil/repo/.github/workflows/docker-multiarch-cicd.yaml", `${one},planeodev/x/.github/workflows/build.yaml`, "ohanalabs-ai/github-platform/.github/workflows/vault-transit-sign.yaml"]) {
+    const w = MV();
+    const d = fakeCore();
+    const y = fakeExec();
+    await withEnv({ ...MANUAL, MANUAL_SIGNER_WORKFLOWS: wf }, () => run({ core: d.core, exec: y.exec }, { http: w.http }));
+    assert.match(d.failed(), /not one of our builder reusables/, wf);
+    assert.equal(w.calls.length, 0, `${wf}: refused before any Vault call`);
+  }
+});
+
+test("manual: the manual key without the reusable's guard, the guard with another key, or a non-dispatch event are refused before Vault", async () => {
+  const cases: [Record<string, string>, RegExp][] = [
+    [{ VAULT_TRANSIT_SIGN_REUSABLE: "" }, /is a manual-sign key: only vault-transit-sign.yaml mode manual/],
+    [{ VAULT_TRANSIT_SIGN_REUSABLE: "", EVENT_NAME: "push", MODE: "blob", SUBJECT: BLOB }, /is a manual-sign key/],
+    [{ TRANSIT_KEY: "planeodev-ci-images" }, /mode manual signs with planeodev-manual-sign only/],
+    [{ EVENT_NAME: "push" }, /dispatched by hand/],
+    [{ MANUAL_PROVENANCE: "" }, /manual-provenance: cosign \| github/],
+    [{ MANUAL_PROVENANCE: "cosign", MODE: "blob", SUBJECT: BLOB }, /provenance github for a file/],
+    [{ MODE: "digest", SUBJECT: D, SUBJECT_NAME: "x" }, /not digest/],
+  ];
+  for (const [vars, re] of cases) {
+    const v = MV();
+    const c = fakeCore();
+    const x = fakeExec();
+    await withEnv({ ...MANUAL, ...vars }, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+    assert.match(c.failed(), re, JSON.stringify(vars));
+    assert.equal(v.calls.length, 0, `${JSON.stringify(vars)}: no Vault call`);
+    assert.ok(!x.calls.some((cl) => cl.args[0] === "sign" || cl.args[0] === "sign-blob"));
+  }
+});
+
+test("manual: provenance github — gh gets GH_TOKEN in its own env only, tries each builder, then the manual key signs the blob", async () => {
+  const v = MV();
+  const c = fakeCore();
+  const calls: { cmd: string; args: string[]; env: Record<string, string> }[] = [];
+  const exec = {
+    getExecOutput: async (cmd: string, args: string[] = [], opts: { env?: Record<string, string> } = {}) => {
+      calls.push({ cmd, args, env: opts.env ?? {} });
+      if (args[0] === "version") return { exitCode: 0, stdout: '{"gitVersion":"v3.1.3"}', stderr: "" };
+      if (cmd === "gh") return { exitCode: args.includes("ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml") ? 0 : 1, stdout: "", stderr: "no attestation" };
+      if (args[0] === "verify-blob") return { exitCode: sameKey(readFileSync(args[args.indexOf("--key") + 1], "utf8"), B.pem) ? 0 : 1, stdout: "", stderr: "" };
+      return { exitCode: 0, stdout: "MEUCIQ==", stderr: "" };
+    },
+  };
+  await withEnv({ ...MANUAL, MODE: "blob", SUBJECT: BLOB, MANUAL_PROVENANCE: "github", GH_TOKEN: "ghs_job" }, () => run({ core: c.core, exec }, { http: v.http }));
+  assert.equal(c.failed(), "");
+  const gh = calls.filter((cl) => cl.cmd === "gh");
+  assert.equal(gh.length, 2, "docker-multiarch failed, oci-build matched");
+  for (const g of gh) {
+    assert.equal(g.env.GH_TOKEN, "ghs_job");
+    assert.equal(g.env.VAULT_TOKEN, undefined);
+    assert.ok(!g.args.join(" ").includes("ghs_job"));
+  }
+  const sb = calls.find((cl) => cl.args[0] === "sign-blob")!;
+  assert.equal(sb.env.GH_TOKEN, undefined, "the GitHub token never reaches cosign");
+  assert.ok(sb.args.includes("hashivault://planeodev-manual-sign"));
+  assert.ok(calls.indexOf(gh[1]) < calls.indexOf(sb));
 });

@@ -177,3 +177,43 @@ export function tlogLink(tlog: Tlog, index: string, rekorUrl = ""): string {
   if (tlog === "public") return `https://search.sigstore.dev/?logIndex=${index}`;
   return `${rekorUrl.replace(/\/+$/, "")}/api/v1/log/entries?logIndex=${index}`;
 }
+
+// ── mode manual (owner decision 3) ─────────────────────────────────────────────────────────────────────────
+/** The builder reusables whose provenance mode manual accepts. A caller may NARROW this list, never widen it. */
+export const BUILDER_WORKFLOWS = [
+  "ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml",
+  "ohanalabs-ai/github-platform/.github/workflows/oci-build-cicd.yaml",
+  "ohanalabs-ai/github-platform/.github/workflows/helm-chart-cicd.yaml",
+];
+
+/** "" → every builder; otherwise each entry (comma/newline) must be one of BUILDER_WORKFLOWS. Throws. */
+export function signerWorkflows(input: string): string[] {
+  const v = (input || "").trim();
+  if (!v) return [...BUILDER_WORKFLOWS];
+  const out = v.split(/\s*(?:,|\n)\s*/).map((s) => {
+    if (!BUILDER_WORKFLOWS.includes(s)) throw new Error(`signer-workflows entry ${JSON.stringify(s)} is not one of our builder reusables (${BUILDER_WORKFLOWS.join(", ")}) — the list can only be narrowed`);
+    return s;
+  });
+  return [...new Set(out)];
+}
+
+/**
+ * Set (= "manual") by vault-transit-sign.yaml on the signer step of mode manual — and nowhere else. It is
+ * DEFENCE IN DEPTH and spoofable (any caller can set an env var); the real control is Vault-side: the role
+ * gha-<owner>-manual-signer is bound to job_workflow_ref = ohanalabs-ai/github-platform/.github/workflows/
+ * vault-transit-sign.yaml@refs/heads/main (README "Vault roles this needs").
+ */
+export const MANUAL_GUARD_ENV = "VAULT_TRANSIT_SIGN_REUSABLE";
+export const MANUAL_PROVENANCE = ["cosign", "github"] as const;
+
+export const ciKey = (owner: string) => `${owner.toLowerCase()}-ci-images`;
+export const mirrorKey = (owner: string) => `${owner.toLowerCase()}-mirror-images`;
+export const manualKey = (owner: string) => `${owner.toLowerCase()}-manual-sign`;
+
+/** The manual-sign key only behind the guard; the guard only with the manual-sign key. */
+export function decideManualKey(i: { owner: string; key: string; manual: boolean }): Decision {
+  const isManualKey = /-manual-sign$/.test(i.key);
+  if (isManualKey && !i.manual) return no(`${i.key} is a manual-sign key: only vault-transit-sign.yaml mode manual signs with it, after the provenance check`);
+  if (i.manual && i.key !== manualKey(i.owner)) return no(`mode manual signs with ${manualKey(i.owner)} only (got ${i.key})`);
+  return { ok: true };
+}

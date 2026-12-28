@@ -71,7 +71,7 @@ test("negative: a refused login passes; an accepted one fails the self-test", as
 test("policy: the signer refuses tlog: public for a simulated private repo with no Vault call and no OIDC request", async () => {
   const c = fakeCore();
   let calls = 0;
-  await withEnv({ STEP: "policy", VAULT_URL: "http://127.0.0.1:8200", VAULT_ROLE: "selftest-ok", TRANSIT_KEY: "selftest-images" }, () =>
+  await withEnv({ STEP: "policy", VAULT_URL: "http://127.0.0.1:8200", VAULT_ROLE: "selftest-ok", TRANSIT_KEY: "selftest-images", OWNER: "ohanalabs-ai" }, () =>
     run({ core: c.core, exec: { getExecOutput: async () => ({ exitCode: 0, stdout: "", stderr: "" }) }, context: {} }, async () => { calls++; return { status: 500, json: null }; }));
   assert.equal(calls, 0);
   assert.equal(c.oidc(), 0);

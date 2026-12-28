@@ -8,6 +8,9 @@
 # signing-refs, tlog public only on a public repository, never an exportable key. Logic: sign.ts via
 # actions/github-script; the Vault client is actions/secrets/vault/lib/client.ts. Needs `permissions: id-token: write`.
 # The caller reaches Vault (e.g. actions/network/tailscale/connect first) and logs in to the registry (cosign mode).
+# A `*-manual-sign` key is refused unless the step runs inside .github/workflows/vault-transit-sign.yaml mode manual
+# (guard env VAULT_TRANSIT_SIGN_REUSABLE=manual, set by that reusable only). The guard is defence in depth and
+# spoofable; the real control is the Vault role's job_workflow_ref binding — see README "Vault roles this needs".
 name: 🔏 vault-transit signer
 description: "Sign an image, an OCI chart, a blob or any digest with a Vault Transit key (own GitHub OIDC login), verify it with a pinned public key, optional transparency log; token revoked in the same step"
 inputs:
@@ -44,7 +47,7 @@ inputs:
     required: false
     default: transit
   transit-key:
-    description: "Transit key name; empty → <owner>-ci-images"
+    description: "Transit key name; empty → <owner>-ci-images. Allowed: <owner>-ci-images | <owner>-mirror-images (mode manual: <owner>-manual-sign only)"
     required: false
     default: ""
   tlog:
@@ -67,6 +70,14 @@ inputs:
     description: "Refs allowed to sign (comma/newline; exact refs only, a bare name = refs/heads/<name>; a wildcard or empty entry is refused). Never pull_request events."
     required: false
     default: "main,develop"
+  manual-provenance:
+    description: "INTERNAL (vault-transit-sign.yaml mode manual): cosign | github — the provenance check before the manual key signs"
+    required: false
+    default: ""
+  manual-signer-workflows:
+    description: "INTERNAL (mode manual): a subset of our builder reusables whose provenance is accepted; empty → all three"
+    required: false
+    default: ""
 outputs:
   signature:
     description: "digest: vault:v<N>:<base64 DER> · blob: cosign's base64 signature · cosign: empty (stored in the registry)"
@@ -110,7 +121,7 @@ runs:
         VAULT_AUDIENCE: ${{ inputs.vault-jwt-audience }}
         VAULT_CA_CERT: ${{ inputs.vault-ca-cert }}
         TRANSIT_PATH: ${{ inputs.transit-path }}
-        TRANSIT_KEY: ${{ inputs.transit-key != '' && inputs.transit-key || format('{0}-ci-images', github.repository_owner) }}
+        TRANSIT_KEY: ${{ inputs.transit-key }}
         TLOG: ${{ inputs.tlog }}
         REKOR_URL: ${{ inputs.rekor-url }}
         PUBLIC_KEY: ${{ inputs.public-key }}
@@ -119,6 +130,10 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         REF: ${{ github.ref }}
         REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        OWNER: ${{ github.repository_owner }}
+        MANUAL_PROVENANCE: ${{ inputs.manual-provenance }}
+        MANUAL_SIGNER_WORKFLOWS: ${{ inputs.manual-signer-workflows }}
+        GH_TOKEN: ${{ inputs.manual-provenance == 'github' && github.token || '' }}
       with:
         script: |
           const { default: run } = await import(`${process.env.HELPERS}/sign.ts`);

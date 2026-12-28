@@ -1,13 +1,13 @@
 // node --test actions/build/signer/vault-transit/plan.test.ts — the reusable's plan (pure) and the manual-mode
-// provenance gate (fake exec).
+// provenance gate's pure parts (its runs are in sign.test.ts, mode manual).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import planRun, { planSign, type PlanInput } from "./plan.ts";
-import provenanceRun, { cosignProvenanceArgs, ghProvenanceArgs } from "./provenance.ts";
+import { cosignProvenanceArgs, ghProvenanceArgs, verifyProvenance } from "./provenance.ts";
 
 const P: PlanInput = { event: "push", mode: "cosign", owner: "planeodev", transitKey: "", manualSignAs: "", provenance: "" };
 
@@ -60,7 +60,7 @@ function fakeCore() {
   };
 }
 async function withEnv(vars: Record<string, string>, fn: () => Promise<void>) {
-  const keys = ["EVENT_NAME", "MODE", "OWNER", "TRANSIT_KEY", "MANUAL_SIGN_AS", "PROVENANCE", "SUBJECT", "SIGNER_MODE", "PROVENANCE_PUBLIC_KEY", "PROVENANCE_TLOG", "ORG", "SIGNER_WORKFLOW", "GH_TOKEN", "RUNNER_TEMP"];
+  const keys = ["EVENT_NAME", "MODE", "OWNER", "TRANSIT_KEY", "MANUAL_SIGN_AS", "PROVENANCE", "SUBJECT", "SIGNER_WORKFLOWS"];
   const saved: Record<string, string | undefined> = {};
   for (const k of keys) { saved[k] = process.env[k]; delete process.env[k]; }
   Object.assign(process.env, vars);
@@ -86,22 +86,6 @@ const IMAGE = `ghcr.io/planeodev/vote@${D}`;
 const WF = "ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml";
 const CI_PEM = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ type: "spki", format: "pem" }).toString();
 
-function fakeExec(exitCode: number, stderr = "") {
-  const calls: { cmd: string; args: string[]; env: Record<string, string>; files: Record<string, string> }[] = [];
-  return {
-    calls,
-    exec: {
-      getExecOutput: async (cmd: string, args: string[] = [], opts: { env?: Record<string, string> } = {}) => {
-        const files: Record<string, string> = {};
-        for (const f of ["--key", "--policy"]) if (args.includes(f)) files[f] = readFileSync(args[args.indexOf(f) + 1], "utf8");
-        calls.push({ cmd, args, env: opts.env ?? {}, files });
-        if (args[0] === "version") return { exitCode: 0, stdout: '{"gitVersion":"v3.1.3"}', stderr: "" };
-        return { exitCode, stdout: "", stderr };
-      },
-    },
-  };
-}
-
 test("argv builders: cosign verify-attestation with the CI key + CUE; gh attestation verify with the builder", () => {
   assert.deepEqual(cosignProvenanceArgs(IMAGE, "/k.pub", "/p.cue", 3, "none"),
     ["verify-attestation", "--key", "/k.pub", "--insecure-ignore-tlog=true", "--new-bundle-format=false", "--type", "slsaprovenance1", "--policy", "/p.cue", IMAGE]);
@@ -109,48 +93,19 @@ test("argv builders: cosign verify-attestation with the CI key + CUE; gh attesta
   assert.deepEqual(ghProvenanceArgs("dist/app.tar.gz", "blob", "planeodev", WF), ["attestation", "verify", "dist/app.tar.gz", "--owner", "planeodev", "--signer-workflow", WF]);
 });
 
-test("provenance cosign: verified with the PINNED CI key and the approved-build CUE; no Vault token in the env", async () => {
-  const keyFile = join(TMP, "ci.pub");
-  writeFileSync(keyFile, CI_PEM);
-  const c = fakeCore();
-  const x = fakeExec(0);
-  await withEnv({ PROVENANCE: "cosign", SUBJECT: IMAGE, SIGNER_MODE: "cosign", PROVENANCE_PUBLIC_KEY: keyFile, ORG: "planeodev", SIGNER_WORKFLOW: WF, RUNNER_TEMP: TMP }, () =>
-    provenanceRun({ core: c.core, exec: x.exec }));
-  assert.equal(c.failed(), "");
-  assert.equal(c.out.verified, "true");
-  const v = x.calls[1];
-  assert.equal(v.args[0], "verify-attestation");
-  assert.equal(v.files["--key"], CI_PEM, "the pinned CI key, byte for byte");
-  assert.match(v.files["--policy"], /builder: \{\n\s+id: =~"\^https:\/\/github\\\\.com\/ohanalabs-ai\/github-platform\/\\\\.github\/workflows\/docker-multiarch-cicd\\\\.yaml@"/);
-  assert.equal(v.env.VAULT_TOKEN, undefined);
-});
-
-test("provenance: a subject without our builder's provenance is refused (the step fails, nothing is signed)", async () => {
-  const keyFile = join(TMP, "ci2.pub");
-  writeFileSync(keyFile, CI_PEM);
-  for (const vars of [{ PROVENANCE: "cosign", PROVENANCE_PUBLIC_KEY: keyFile }, { PROVENANCE: "github", GH_TOKEN: "ghs_job" }]) {
+test("verifyProvenance: input errors fail before any exec (no CI PEM, unknown cosign, bad kind, bad org, no builders)", async () => {
+  const base = { kind: "cosign", subject: IMAGE, signerMode: "cosign", org: "planeodev", workflows: [WF], ciPem: CI_PEM, major: 3, tmp: TMP, baseEnv: {}, ghToken: "" };
+  for (const bad of [{ ciPem: "" }, { major: 0 }, { kind: "keyless" }, { org: "" }, { workflows: [] }, { signerMode: "blob" }]) {
     const c = fakeCore();
-    const x = fakeExec(1, "Error: none of the attestations matched the predicate type");
-    await withEnv({ SUBJECT: IMAGE, SIGNER_MODE: "cosign", ORG: "planeodev", SIGNER_WORKFLOW: WF, RUNNER_TEMP: TMP, ...vars }, () => provenanceRun({ core: c.core, exec: x.exec }));
-    assert.match(c.failed(), /does not carry .* provenance .* refusing to sign it on demand/);
-    assert.equal(c.out.verified, "false");
-    assert.doesNotMatch(c.summary.join(""), /none of the attestations/, "stderr stays in the log");
+    let n = 0;
+    const exec = { getExecOutput: async () => { n++; return { exitCode: 0, stdout: "", stderr: "" }; } };
+    await assert.rejects(verifyProvenance(c.core, exec, { ...base, ...bad }), undefined, JSON.stringify(bad));
+    assert.equal(n, 0, JSON.stringify(bad));
   }
 });
 
-test("provenance github: gh gets GH_TOKEN in its own env only; input errors fail before any exec", async () => {
-  const c = fakeCore();
-  const x = fakeExec(0);
-  await withEnv({ PROVENANCE: "github", SUBJECT: IMAGE, SIGNER_MODE: "cosign", ORG: "planeodev", SIGNER_WORKFLOW: WF, GH_TOKEN: "ghs_job", RUNNER_TEMP: TMP }, () => provenanceRun({ core: c.core, exec: x.exec }));
-  assert.equal(c.out.verified, "true");
-  assert.equal(x.calls[0].cmd, "gh");
-  assert.equal(x.calls[0].env.GH_TOKEN, "ghs_job");
-  assert.ok(!x.calls[0].args.join(" ").includes("ghs_job"));
-  for (const vars of [{ PROVENANCE: "cosign" }, { PROVENANCE: "keyless" }, { SIGNER_WORKFLOW: "not/a/workflow" }, { SUBJECT: "ghcr.io/x:latest" }, { ORG: "" }]) {
-    const d = fakeCore();
-    const y = fakeExec(0);
-    await withEnv({ PROVENANCE: "github", SUBJECT: IMAGE, SIGNER_MODE: "cosign", ORG: "planeodev", SIGNER_WORKFLOW: WF, RUNNER_TEMP: TMP, ...vars }, () => provenanceRun({ core: d.core, exec: y.exec }));
-    assert.notEqual(d.failed(), "", JSON.stringify(vars));
-    assert.ok(!y.calls.some((cl) => cl.args[0] === "verify-attestation" || cl.cmd === "gh"), JSON.stringify(vars));
-  }
+test("plan: mode manual's signer-workflows may narrow the builder allow-list, never widen it", () => {
+  const M = { ...P, event: "workflow_dispatch", mode: "manual", provenance: "cosign" };
+  assert.equal(planSign({ ...M, signerWorkflows: "ohanalabs-ai/github-platform/.github/workflows/helm-chart-cicd.yaml" }).sign, true);
+  assert.throws(() => planSign({ ...M, signerWorkflows: "planeodev/app/.github/workflows/build.yaml" }), /can only be narrowed/);
 });

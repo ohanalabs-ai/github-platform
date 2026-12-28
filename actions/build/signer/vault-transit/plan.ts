@@ -7,10 +7,13 @@
 //                                         `*-manual-sign` key is refused here (Review Focus 1: the manual key is
 //                                         reached only through mode manual, after the provenance check)
 //   mode manual                         → workflow_dispatch only; signs as manual-sign-as (cosign | blob) with
-//                                         <owner>-manual-sign ONLY, after the provenance check (provenance.ts)
+//                                         <owner>-manual-sign ONLY, after the provenance check (provenance.ts,
+//                                         run by the signer in the same Vault login); signer-workflows ⊆ builders
 //
-// env: EVENT_NAME, MODE, OWNER, TRANSIT_KEY, MANUAL_SIGN_AS, PROVENANCE, SUBJECT
+// env: EVENT_NAME, MODE, OWNER, TRANSIT_KEY, MANUAL_SIGN_AS, PROVENANCE, SIGNER_WORKFLOWS, SUBJECT
 // outputs: sign (true|false), reason, signer-mode, transit-key, manual (true|false)
+
+import { signerWorkflows } from "./policy.ts";
 
 export interface PlanInput {
   event: string;
@@ -19,6 +22,7 @@ export interface PlanInput {
   transitKey: string; // input; "" = the default for the mode
   manualSignAs: string; // cosign | blob
   provenance: string; // cosign | github (mode manual)
+  signerWorkflows?: string; // mode manual: a subset of BUILDER_WORKFLOWS ("" = all)
 }
 export interface Plan { sign: boolean; reason: string; signerMode: string; transitKey: string; manual: boolean }
 
@@ -41,6 +45,7 @@ export function planSign(i: PlanInput): Plan {
     const prov = (i.provenance || "").trim();
     if (prov !== "cosign" && prov !== "github") throw new Error(`mode manual needs provenance: cosign | github (got ${JSON.stringify(prov)})`);
     if (prov === "cosign" && as !== "cosign") throw new Error("provenance cosign verifies an image attestation: use manual-sign-as cosign, or provenance github for a file");
+    signerWorkflows(i.signerWorkflows || ""); // throws on a builder outside the allow-list
     if (key && key !== manualKey) throw new Error(`mode manual signs with ${manualKey} only (got transit-key ${key})`);
     plan = { sign: true, reason: "", signerMode: as, transitKey: manualKey, manual: true };
   } else if (mode === "cosign" || mode === "blob" || mode === "digest") {
@@ -64,7 +69,7 @@ export default async function run({ core }: Ctx): Promise<void> {
   let p: Plan | null = null;
   let error = "";
   try {
-    p = planSign({ event: env.EVENT_NAME || "", mode: env.MODE || "", owner: env.OWNER || "", transitKey: env.TRANSIT_KEY || "", manualSignAs: env.MANUAL_SIGN_AS || "", provenance: env.PROVENANCE || "" });
+    p = planSign({ event: env.EVENT_NAME || "", mode: env.MODE || "", owner: env.OWNER || "", transitKey: env.TRANSIT_KEY || "", manualSignAs: env.MANUAL_SIGN_AS || "", provenance: env.PROVENANCE || "", signerWorkflows: env.SIGNER_WORKFLOWS || "" });
     core.setOutput("sign", String(p.sign));
     core.setOutput("reason", p.reason);
     core.setOutput("signer-mode", p.signerMode);
