@@ -2,11 +2,13 @@
 // and stage the optional private-CA bundle for Vault. Runs before the tailnet join and the Vault
 // login, so a run that must not sign never touches either.
 //
-// env: EVENT_NAME, REF, SIGNING_REFS, VAULT_URL, VAULT_ROLE, TRANSIT_KEY, VAULT_CA_CERT (base64 PEM, optional)
+// env: EVENT_NAME, REF, SIGNING_REFS, VAULT_URL, VAULT_ROLE, TRANSIT_KEY, VAULT_CA_CERT (base64 PEM, optional),
+//      TLOG (none | public | private; default none), REKOR_URL, REPO_VISIBILITY — the signer's tlog rules
+//      (actions/build/signer/vault-transit/policy.ts decideTlog), checked before any Vault login
 // outputs: sign (true|false), reason, ca-file (path of the decoded PEM, or empty)
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { decide } from "./policy.ts";
+import { decide, decideTlog } from "./policy.ts";
 import type { Ctx } from "./types.ts";
 
 export default async function run({ core }: Ctx): Promise<void> {
@@ -20,6 +22,15 @@ export default async function run({ core }: Ctx): Promise<void> {
   } catch (err) {
     core.setFailed((err as Error).message);
     return;
+  }
+  if (d.sign) {
+    const t = decideTlog({ tlog: (e.TLOG || "none").trim() || "none", repoVisibility: e.REPO_VISIBILITY || "", rekorUrl: e.REKOR_URL || "" });
+    if (!t.ok) {
+      core.setOutput("sign", "false");
+      core.setOutput("reason", `refused: ${t.reason}`);
+      core.setFailed(`refused before the Vault login: ${t.reason}`);
+      return;
+    }
   }
   let caFile = "";
   const ca = (e.VAULT_CA_CERT || "").trim();

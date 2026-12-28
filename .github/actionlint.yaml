@@ -43,6 +43,21 @@ paths:
   .github/workflows/artifact-keeper.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # vault-transit-sign.yaml checks out actions/build/signer/vault-transit (+ secrets/vault/lib, run-summary) the same way.
+  .github/workflows/vault-transit-sign.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
+  # docker-image-attest.yaml, docker-scan-attest.yaml and vionix-signing-canary.yaml check out actions/docker/attest
+  # (+ actions/build/signer/vault-transit) the same way.
+  .github/workflows/docker-image-attest.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
+  .github/workflows/docker-scan-attest.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
+  .github/workflows/vionix-signing-canary.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
   # github-pr-sha-pinning.yaml (devsecops-github) checks out actions/github/dependencies/sha-pinning (+ run-summary, tailscale, vault) the same way.
   .github/workflows/github-pr-sha-pinning.yaml:
     ignore:

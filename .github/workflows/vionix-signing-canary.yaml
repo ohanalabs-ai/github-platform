@@ -165,7 +165,9 @@ jobs:
           repository: ohanalabs-ai/github-platform
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: .canary
-          sparse-checkout: actions/docker/attest
+          sparse-checkout: |
+            actions/docker/attest
+            actions/build/signer/vault-transit
           persist-credentials: false
       - name: Log in to ghcr.io
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
