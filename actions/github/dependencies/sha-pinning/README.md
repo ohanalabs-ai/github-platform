@@ -2,7 +2,8 @@
 
 This composite action pins GitHub Actions dependencies with two tools. It is the engine behind the reusable workflow
 [`github-pr-sha-pinning.yaml`](../../../../.github/workflows/github-pr-sha-pinning.yaml) (INTEGRATE-269). All the logic
-is TypeScript run through `actions/github-script` (`sha-pinning.ts`, `autocommit.ts`), with no npm dependencies.
+is TypeScript run through `actions/github-script` (`sha-pinning.ts`, `autocommit.ts`, `selftest.ts`), with no npm dependencies.
+Its sibling composite [`commit/`](commit/action.yaml) applies a published patch and pushes it.
 
 ## What each tool covers
 
@@ -36,12 +37,80 @@ A tool error (download, checksum, a non-zero gha-fix exit, a failed lockfile fix
 discards that tool's edits. Any file the tools produce that is not a workflow, action or `actions.lock` file is
 reverted. Every run writes a summary table with the lockfile and pin results, the files, and the next step.
 
-Outputs: `changed` (`true`/`false`), `diff-file`, `changed-files` (comma list), `lockfile-result` and `pin-result`
+Outputs: `changed` (`true`/`false`), `diff-file` (a binary-safe patch that `git apply --index` accepts on a clean checkout of the same commit, `actions.lock` included), `changed-files` (comma list), `lockfile-result` and `pin-result`
 (each one of `ok`, `findings`, `error` or `skipped`). The inputs are listed in [`action.yaml`](action.yaml).
 
 `pin-scope: pr-changed-files` (the default) gets the PR's files from `pulls.listFiles` (paginated) and keeps only
 root workflow files and `**/action.y?ml` files. Removed files and ignored directories are dropped. Outside a
 `pull_request` event, the scope falls back to `all`. If no file is in scope, the pin step is skipped.
+
+## The commit composite (`commit/`)
+
+[`commit/action.yaml`](commit/action.yaml) is the write side. It takes a patch (the `diff-file` of `mode: fix`, or the
+`sha-pinning-patch` artifact of the reusable workflow), a `branch` and an `expected-sha`. It refuses to run when:
+
+- the checked-out HEAD is not `expected-sha` (the branch moved after the patch was computed);
+- the branch name is unusual (option-like, `..`, spaces, a `.lock` suffix and similar);
+- the patch touches anything other than root workflow files, `action.y?ml` files or `actions.lock`, or contains a rename;
+- `remote-url` carries credentials, or is not `https://` (or `file://`, which the tests use).
+
+It then runs `git apply --index --binary`, commits as `github-actions[bot]`
+(`41898282+github-actions[bot]@users.noreply.github.com`) and pushes `HEAD:refs/heads/<branch>` without force. The
+`token` is used only by that push. Output: `commit`. A summary is written on every outcome.
+
+## Callers
+
+### Open source: just the GitHub token
+
+```yaml
+jobs:
+  sha-pinning:
+    uses: ohanalabs-ai/github-platform/.github/workflows/github-pr-sha-pinning.yaml@main
+    permissions: { contents: read, pull-requests: read }
+    with:
+      auto-commit: true                                   # optional
+    secrets:
+      write-token: ${{ secrets.SHA_PINNING_WRITE_TOKEN }} # optional: fine-grained PAT / App token, contents + workflows write
+```
+
+- Without `write-token`, `verify` is the whole workflow: a red check with annotations and a diff.
+- With `publish-patch: true`, the fix is also published as the `sha-pinning-patch` artifact for a job of your own to
+  push, using outputs `patch-artifact-id`, `head-ref` and `head-sha`.
+- `auto-commit: true` without `write-token` fails the fix job with "auto-commit needs secrets.write-token, or push from
+  your own job with actions/github/dependencies/sha-pinning/commit".
+
+The reusable workflow contains no secret system, no private network, no `id-token` and no App minting. A caller cannot
+hand a token minted in an earlier job to `jobs.<id>.uses`: job outputs that carry secrets are dropped, and `secrets:`
+only takes stored secrets. That is why the hand-over between the two sides is a patch artifact.
+
+### Enterprise: our client `vionix-pr-sha-pinning.yaml`
+
+```yaml
+jobs:
+  sha-pinning:
+    uses: ohanalabs-ai/github-platform/.github/workflows/vionix-pr-sha-pinning.yaml@main
+    permissions: { contents: read, pull-requests: read, id-token: write }
+    with:
+      tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
+      tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
+```
+
+[`vionix-pr-sha-pinning.yaml`](../../../../.github/workflows/vionix-pr-sha-pinning.yaml) works in two jobs:
+
+1. It calls the generic reusable with `publish-patch: true`.
+2. Its `commit` job then joins the tailnet (federated identity), logs in to Vault, reads the App record (as masked
+   outputs), mints an App token scoped to this repository (`contents` + `workflows` write), downloads the patch **by
+   artifact id**, checks out `head-ref`, runs the commit composite (which refuses if HEAD != `head-sha`), and always
+   revokes the Vault token.
+
+**Why it is a reusable workflow and not steps in each caller.** The App's private key can write to every repository
+the App is installed on. If the Vault login were in the caller's own workflow, the role could only be bound to a
+repository or organization, and any same-repo PR could edit that workflow and read the key. Inside the reusable, Vault
+binds the role to the OIDC claim `job_workflow_ref` =
+`ohanalabs-ai/github-platform/.github/workflows/vionix-pr-sha-pinning.yaml@refs/heads/main`. Only that file, as merged
+on main, can read the key: callers decide *when* it runs, never *what* it does.
+
+**Other enterprises** should copy this client and bind their secret system to its `job_workflow_ref`.
 
 ## Security notes
 
@@ -50,37 +119,39 @@ root workflow files and `**/action.y?ml` files. Removed files and ignored direct
   passes `-c /etc/gha-fix/gha-fix.yaml`, an empty file written to `RUNNER_TEMP` and mounted read-only, and
   `-e GITHUB_API_URL=https://api.github.com`.
 - **Only a read token reaches the tools.** `lookup-token` (default `github.token`) is the only credential either tool
-  sees. Do not pass a write token.
-- **Tokens never go on argv.** gh-actions-lock gets the token as `GH_TOKEN` in its process environment. gha-fix gets
-  `-e GITHUB_TOKEN` (the name only), and Docker copies the value from the client's environment. The auto-commit push
-  authenticates with `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` (an `http.extraheader`), which also
-  lives only in the environment. The unit tests check all three.
-- **The write token is minted last.** In the reusable's `fix` job, the tools run with the read token first. Only after
-  that does the job join the tailnet, log in to Vault (GitHub OIDC), read the App record (as masked step outputs, not
-  the job env), mint a GitHub App token scoped to this one repository (`contents: write` and `workflows: write`),
-  commit and push without force, and revoke the Vault token. Neither tool ever sees the write token.
-- **Fork PRs are verify-only.** The `fix` job requires `head.repo.full_name == github.repository`, and it stops if the
-  branch moved since verify (`HEAD != pull_request.head.sha`).
+  sees, and the tools' processes get an environment stripped of the job's identity (`toolEnv`: no OIDC request token,
+  runtime or cache tokens, `INPUT_*`, or other tokens). Do not pass a write token.
+- **Tokens never go on argv.** gh-actions-lock gets the token as `GH_TOKEN` in its environment. gha-fix gets
+  `-e GITHUB_TOKEN` (the name only), and Docker copies the value from the client's environment. The commit composite
+  authenticates with `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` (an `http.<origin>/.extraheader`),
+  set only on the push process. The unit tests check all three.
+- **The write side is separate.** Tools run with the read token. The write token is used only by the commit
+  composite, after the tools have finished. In the enterprise client it is minted in a different job.
+- **Fork PRs are verify-only.** The fix and commit jobs require `head.repo.full_name == github.repository`, and both
+  refuse a branch that moved after the patch was computed.
+- **The patch is downloaded by id.** The enterprise client downloads the patch by artifact id, not by name, so another
+  job in the same run cannot substitute its own artifact.
 - **Protect `actions.lock`.** Give `.github/workflows/actions.lock` (and `.github/workflows/`) a CODEOWNERS entry so
   that a lockfile change needs a platform review.
 - **Review `owner_id` / `repo_id` changes in `actions.lock`.** A changed id for the same `owner/repo` means the name
   now points at a different (recreated or transferred) repository. That is a takeover signal. Never accept it with
   `--accept-moved`: this action never passes that flag.
 
-## What the owner must create for auto-commit
+## What the owner must create for the enterprise client
 
 1. A GitHub App, **vionix-workflow-pinner**, installed on the target repositories with *Contents: read & write* and
    *Workflows: read & write*. The workflows permission is needed because the fix edits `.github/workflows/*`.
 2. Its record in Vault at `planeo/data/platform/services/github.com/vionix-workflow-pinner-app`, KV v2 mount
-   `planeo`, with the keys `app_id` and `private-key` (PEM). The reusable's `app-secret-path` input points at it.
+   `planeo`, with the fields `app_id` and `private-key` (PEM).
 3. A Vault JWT role, **`gha-<owner>-workflow-pinner`** (for example `gha-ohanalabs-ai-workflow-pinner`), on the
-   `github-jwt` auth path, with audience `https://github.com/<owner>`, bound to the owner's repositories. Its policy
-   must allow **read** on that one record and nothing else.
-4. Callers set `join-tailscale: true` with the org variables `TS_FEDERATED_CLIENT_ID` and `TS_FEDERATED_AUDIENCE`,
-   because Vault is tailnet-only.
+   `github-jwt` auth path, with audience `https://github.com/<owner>`. It must be **bound to `job_workflow_ref` =
+   `ohanalabs-ai/github-platform/.github/workflows/vionix-pr-sha-pinning.yaml@refs/heads/main`**, and its policy must
+   allow **read** on that one record and nothing else.
+4. The org variables `TS_FEDERATED_CLIENT_ID` and `TS_FEDERATED_AUDIENCE` (Vault is tailnet-only), and
+   `SHA_PINNING_ENTERPRISE_READY=true` once 1–3 exist. That variable enables the enterprise self-test.
 
-If any of these is missing, the `fix` job pushes nothing, its summary says `auto-commit unavailable: <reason>`, and
-the job fails. The `verify` job is not affected.
+If any of these is missing, the `commit` job pushes nothing and fails, and its summary names the failing step. Verify
+is not affected.
 
 ## Running it locally
 
@@ -93,11 +164,23 @@ docker run --rm -v "$PWD:$PWD" -w "$PWD" -e GITHUB_TOKEN -v /dev/null:/etc/gha-f
 
 ## Tests
 
-- `sha-pinning.test.ts` and `autocommit.test.ts` (node:test, run by `actions-typescript-selftest.yaml`) cover the pure
-  functions. They also run a full verify → fix → verify cycle against a real git repository built from `testdata/repo/`,
-  with fake tools, and a real commit and push to a local bare remote.
-- `sha-pinning-selftest.yaml` runs the real tools against `testdata/repo/` (job A), then runs this repository's PR
-  through the reusable workflow (job B, dogfood, verify only).
+- `sha-pinning.test.ts` and `autocommit.test.ts` (node:test, run by `actions-typescript-selftest.yaml`) cover the
+  pure functions. They also include:
+  - a full verify → fix → verify cycle against a real git repository built from `testdata/repo/`, with fake tools;
+  - a check that the published patch applies to a clean clone;
+  - real commit-composite runs against a local `file://` bare remote: a push, a refused moved HEAD, an odd branch, a
+    missing https token and a foreign path;
+  - a check that the token never appears on argv.
+- [`sha-pinning-selftest-open-source.yaml`](../../../../.github/workflows/sha-pinning-selftest-open-source.yaml) is the
+  general baseline. It uses only `github.token` and default inputs, with no other network or secret system. It runs:
+  - the fixture verify → fix → verify with the real tools;
+  - the commit composite pushing to a local bare repository;
+  - the dogfood: this repository's PR through the reusable with `publish-patch`.
+- [`sha-pinning-selftest-enterprise.yaml`](../../../../.github/workflows/sha-pinning-selftest-enterprise.yaml)
+  depends on Vault and Tailscale. It is gated on `SHA_PINNING_ENTERPRISE_READY` and a workflow_dispatch on main. It
+  runs the vionix client in self-test mode: the fixture's base and fix are pushed to a throwaway branch
+  `selftest/sha-pinning/<run_id>`, `actions.lock` is asserted through the API, and the branch is deleted. When the
+  gate is not met, it lists what is missing and succeeds.
 
 The fixture at `testdata/repo/.github/workflows/fixture.yaml` never runs, because GitHub only executes a repository's
 root `.github/workflows/`. Repository-wide runs must pass `ignore-dirs: testdata`.
