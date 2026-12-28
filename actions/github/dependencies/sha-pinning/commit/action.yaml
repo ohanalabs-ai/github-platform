@@ -1,0 +1,55 @@
+name: 🩹 github/dependencies/sha-pinning/commit
+description: >-
+  Apply a sha-pinning patch (the `diff-file` of actions/github/dependencies/sha-pinning `mode: fix`, or the
+  `sha-pinning-patch` artifact of github-pr-sha-pinning.yaml) and push it as ONE github-actions[bot] commit to
+  `branch` (no force). Refuses when the checked-out HEAD is not `expected-sha`, when the branch name is unusual, and
+  when the patch touches anything but workflow / action / actions.lock files. The token is used only by the push,
+  through git's GIT_CONFIG_* env (never argv); a file:// remote gets no auth. Writes a job summary on every outcome.
+inputs:
+  token:
+    description: "Write token (contents + workflows: write on the target repo). Required unless remote-url is file://"
+    required: false
+    default: ""
+  patch:
+    description: Path of the patch file
+    required: true
+  branch:
+    description: Branch to push to (refs/heads/<branch>)
+    required: true
+  expected-sha:
+    description: The commit the patch was computed on — the checked-out HEAD must be exactly this
+    required: true
+  working-directory:
+    description: The checkout to commit in
+    required: false
+    default: "."
+  commit-message:
+    required: false
+    default: "📌 pin GitHub Actions + update actions.lock (github-pr-sha-pinning)"
+  remote-url:
+    description: "https://… (no credentials in it) or file://… for tests"
+    required: false
+    default: ${{ github.server_url }}/${{ github.repository }}
+outputs:
+  commit:
+    description: The pushed commit SHA ('' when nothing was pushed)
+    value: ${{ steps.commit.outputs.commit }}
+runs:
+  using: composite
+  steps:
+    - name: 🩹 apply + commit + push (no force)
+      id: commit
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        HELPERS: ${{ github.action_path }}/..
+        WRITE_TOKEN: ${{ inputs.token }}
+        PATCH: ${{ inputs.patch }}
+        BRANCH: ${{ inputs.branch }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        COMMIT_MESSAGE: ${{ inputs.commit-message }}
+        REMOTE_URL: ${{ inputs.remote-url }}
+      with:
+        script: |
+          const { runCommit } = await import(`${process.env.HELPERS}/autocommit.ts`);
+          await runCommit({ core, exec, github, context });

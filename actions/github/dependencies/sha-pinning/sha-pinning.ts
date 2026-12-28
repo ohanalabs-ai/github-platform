@@ -459,7 +459,9 @@ export default async function run({ core, github, context, exec }: Ctx, deps: De
     if (mode === "verify" && r.lockfile === "findings" && !r.lockFiles.length) r.lockFiles = lockWorkflows.length ? lockWorkflows : [LOCKFILE_PATH];
     if (r.changedFiles.length) {
       if (untracked.length) await git(["add", "--intent-to-add", "--", ...untracked]);
-      r.diff = (await git(["diff", "--no-color", "--", ...r.changedFiles])).stdout;
+      // A `git apply --index`-able patch (the reusable publishes it; the commit composite applies it): fixed prefixes, no
+      // external diff / renames / colour from the user config, binary-safe.
+      r.diff = (await git(["diff", "--no-color", "--no-ext-diff", "--no-renames", "--binary", "--src-prefix=a/", "--dst-prefix=b/", "--", ...r.changedFiles])).stdout;
       const u0 = (await git(["diff", "--no-color", "-U0", "--", ...r.changedFiles])).stdout;
       if (untracked.length) await git(["reset", "-q", "--", ...untracked]);
       const diffFile = join(tmp, `sha-pinning-${mode}.diff`);

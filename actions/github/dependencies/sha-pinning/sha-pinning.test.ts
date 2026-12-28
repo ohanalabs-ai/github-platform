@@ -322,6 +322,13 @@ test("run(): verify finds + restores, fix pins + locks, verify again is green", 
   assert.match(readFileSync(join(root, "act/x/action.yaml"), "utf8"), new RegExp(`actions/cache@${SHA_B}`));
   assert.ok(existsSync(join(root, ".github/workflows/actions.lock")));
   assert.ok(existsSync(h.outputs["diff-file"]));
+  // the published patch applies to a clean clone of the base (actions.lock included) — what the commit composite does
+  const clone = mkdtempSync(join(tmpdir(), "clone-"));
+  assert.equal(spawnSync("git", ["clone", "-q", root, clone]).status, 0);
+  const ap = spawnSync("git", ["apply", "--index", "--binary", h.outputs["diff-file"]], { cwd: clone, encoding: "utf8" });
+  assert.equal(ap.status, 0, ap.stderr);
+  assert.ok(existsSync(join(clone, ".github/workflows/actions.lock")));
+  assert.equal(readFileSync(join(clone, "act/x/action.yaml"), "utf8"), readFileSync(join(root, "act/x/action.yaml"), "utf8"));
 
   // 3. commit, verify again: green
   assert.equal(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "pin"], { cwd: root }).status, 0);
@@ -362,4 +369,20 @@ test("toolEnv strips the job's identity (OIDC request, runtime tokens, INPUT_*, 
   }, "GH_TOKEN", "ghs_read");
   assert.deepEqual(env, { PATH: "/usr/bin", HOME: "/home/runner", RUNNER_TEMP: "/tmp/r", GH_TOKEN: "ghs_read" });
   assert.equal(toolEnv({}, "GITHUB_TOKEN", "t").GITHUB_TOKEN, "t");
+});
+
+test("selftest helpers: fixture repo + fixedProblems", async () => {
+  const { fixture, fixedProblems, readFixed } = await import("./selftest.ts");
+  process.env.RUNNER_TEMP = mkdtempSync(join(tmpdir(), "rt-"));
+  const out: Record<string, string> = {};
+  const exec = { getExecOutput: async (c: string, a: string[], o: { cwd: string }) => {
+    const r = spawnSync(c, a, { cwd: o.cwd, encoding: "utf8" }); return { exitCode: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+  } };
+  const { dir, sha } = await fixture({ core: { setOutput: (k: string, v: string) => { out[k] = v; } }, exec });
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  assert.equal(out.dir, dir);
+  assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).stdout, "");
+  assert.equal(readFixed(dir).length, 5, "the untouched fixture has every problem");
+  const wf = `      - uses: actions/checkout@v4.3.1\n    uses: ohanalabs-ai/github-platform/.github/workflows/vionix-cicd-setup.yaml@${SHA_A} # main\n`;
+  assert.deepEqual(fixedProblems(wf, `    - uses: actions/cache@${SHA_B} # v4\n`, true), []);
 });

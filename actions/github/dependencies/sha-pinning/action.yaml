@@ -72,7 +72,7 @@ outputs:
     description: "true when something is (verify) or was (fix) not pinned / not locked"
     value: ${{ steps.pin.outputs.changed }}
   diff-file:
-    description: Path of the unified diff under RUNNER_TEMP ('' when no change)
+    description: "Path of the binary-safe patch under RUNNER_TEMP (`git apply --index`-able; empty when no change)"
     value: ${{ steps.pin.outputs.diff-file }}
   changed-files:
     description: Comma list of the changed files (relative to working-directory)
