@@ -21,7 +21,8 @@
 #
 #   jobs:
 #     sign:
-#       permissions: { contents: read, id-token: write, packages: write }
+#       # = the sign job's own block: a caller must grant every permission a called job asks for
+#       permissions: { contents: read, id-token: write, packages: write, attestations: read }
 #       uses: ohanalabs-ai/github-platform/.github/workflows/vault-transit-sign.yaml@main
 #       with:
 #         mode: cosign

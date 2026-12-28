@@ -11,7 +11,7 @@ still provides connectivity, for example [`network/tailscale/connect`](../../../
 tailnet-only Vault, and the registry login for `mode: cosign`.
 
 ```yaml
-permissions: { contents: read, id-token: write, packages: write }
+permissions: { contents: read, id-token: write, packages: write } # + attestations: read for gh provenance
 steps:
   - uses: ./.platform/actions/build/signer/vault-transit
     with:
@@ -41,6 +41,24 @@ Outputs: `signature`, `key-version`, `public-key-b64`, `verified`, `tlog-index`,
 
 [`.github/workflows/vault-transit-sign.yaml`](../../../../.github/workflows/vault-transit-sign.yaml)
 (`workflow_call`) wraps this action for callers. It has three jobs:
+
+```yaml
+jobs:
+  sign:
+    # the sign job's own permissions; a caller must grant every permission a called job asks for, or the run
+    # fails at startup
+    permissions: { contents: read, id-token: write, packages: write, attestations: read }
+    uses: ohanalabs-ai/github-platform/.github/workflows/vault-transit-sign.yaml@main
+    with:
+      mode: cosign
+      subject: ${{ needs.build.outputs.image_ref }}
+      vault-url: https://vault.platform.planeo.dev
+      vault-role: gha-${{ github.repository_owner }}-image-signer
+```
+
+`attestations: read` is there for mode manual's `provenance: github` (`gh attestation verify`); the sign job
+asks for it in every mode, so every caller grants it.
+
 
 - **🧭 plan** (`plan.ts`) decides before anything else runs.
   - On `pull_request` or `pull_request_target` it does **not** sign and does not fail; it writes a summary.
