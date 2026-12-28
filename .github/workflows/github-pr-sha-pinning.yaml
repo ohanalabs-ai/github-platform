@@ -124,14 +124,14 @@ jobs:
     steps:
       - name: 📥 checkout the PR head
         id: checkout
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        uses: actions/checkout@v5.0.0
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: 📦 helpers (this reusable's own commit)
         id: helpers
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        uses: actions/checkout@v5.0.0
         with:
           repository: ohanalabs-ai/github-platform
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
@@ -161,7 +161,7 @@ jobs:
 
       - name: 📋 run summary
         if: ${{ always() }}
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@v8.0.0
         env:
           HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/run-summary
           TITLE: 🔎 sha-pinning verify
@@ -201,14 +201,14 @@ jobs:
     steps:
       - name: 📥 checkout the PR branch
         id: checkout
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        uses: actions/checkout@v5.0.0
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           persist-credentials: false
 
       - name: 📦 helpers (this reusable's own commit)
         id: helpers
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        uses: actions/checkout@v5.0.0
         with:
           repository: ohanalabs-ai/github-platform
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
@@ -222,7 +222,7 @@ jobs:
 
       - name: 🧭 branch has not moved
         id: guard
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@v8.0.0
         env:
           HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/dependencies/sha-pinning
           STEP: guard
@@ -265,7 +265,7 @@ jobs:
         id: vault
         if: ${{ steps.fix.outputs.changed == 'true' && steps.join.outcome != 'failure' }}
         continue-on-error: true
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+        uses: hashicorp/vault-action@v4.0.0
         with:
           url: ${{ inputs.vault-url }}
           method: jwt
@@ -282,7 +282,7 @@ jobs:
         id: app
         if: ${{ steps.vault.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@v3.2.0
         with:
           app-id: ${{ steps.vault.outputs.APP_ID }}
           private-key: ${{ steps.vault.outputs.APP_PRIVATE_KEY }}
@@ -294,7 +294,7 @@ jobs:
       - name: 📌 commit + push (no force)
         id: push
         if: ${{ steps.fix.outputs.changed == 'true' }}
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@v8.0.0
         env:
           HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/dependencies/sha-pinning
           STEP: push
@@ -317,7 +317,7 @@ jobs:
       # Outcomes are passed explicitly (not toJSON(steps): the Vault login's outputs hold the App key).
       - name: 📋 run summary
         if: ${{ always() }}
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@v8.0.0
         env:
           HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/run-summary
           TITLE: 🩹 sha-pinning fix (auto-commit)
