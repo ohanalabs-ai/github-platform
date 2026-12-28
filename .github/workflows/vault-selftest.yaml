@@ -9,7 +9,9 @@
 #                key's public PEM written to a file = the "pinned" key of the signer steps
 #   🔏 digest    the signer (sign.ts), mode digest, tlog none → Transit sign → verify with the pinned key
 #   🔏 blob      the signer, mode blob, tlog none → cosign sign-blob hashivault:// → verify-blob, pinned key
-#   🔏 action    on push to main only: the signer COMPOSITE (its own event gate passes there), mode digest
+#   🔏 action    on push to main, or workflow_dispatch on any branch (signing-refs = that ref): the signer
+#                COMPOSITE with its own event gate, mode digest; on pull_request it is skipped and the summary
+#                says "not run on pull_request" (the check never passes vacuously)
 #   🔄 rotate    rotate-secret twice: create v1 (cas 0), then v2 (cas 1)
 #   🚫 deputy    a role bound to ANOTHER repository_id refuses this job's token
 #   🚫 policy    the signer refuses tlog: public for a simulated private repository, before any Vault call
@@ -140,9 +142,9 @@ jobs:
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/actions/build/signer/vault-transit/sign.ts`);
             await run({ core, exec });
 
-      - name: 🔏 the signer composite (push to main — its own event gate passes)
+      - name: 🔏 the signer composite (push to main or workflow_dispatch — its own event gate passes)
         id: action
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
         uses: ./actions/build/signer/vault-transit
         with:
           mode: digest
@@ -153,7 +155,8 @@ jobs:
           vault-role: selftest-ok
           vault-jwt-audience: ${{ env.SELFTEST_AUD }}
           public-key: ${{ steps.setup.outputs.public-key-file }}
-          signing-refs: main
+          # the dispatched ref, exactly (github.ref, not ref_name: a tag stays a tag); main on push
+          signing-refs: ${{ github.event_name == 'workflow_dispatch' && github.ref || 'main' }}
 
       - name: ✅ the signatures verified with the pinned key
         id: check
@@ -165,13 +168,21 @@ jobs:
           BLOB_BUNDLE: ${{ steps.blob.outputs.bundle-path }}
           ACTION_RAN: ${{ steps.action.outcome }}
           ACTION_VERIFIED: ${{ steps.action.outputs.verified }}
+          ACTION_EXPECTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
+          EVENT: ${{ github.event_name }}
         with:
           script: |
             const e = process.env, bad = [];
             if (e.DIGEST_VERIFIED !== 'true' || !/^vault:v1:/.test(e.DIGEST_SIG)) bad.push(`digest: verified=${e.DIGEST_VERIFIED}`);
             if (e.BLOB_VERIFIED !== 'true' || !e.BLOB_BUNDLE) bad.push(`blob: verified=${e.BLOB_VERIFIED} bundle=${e.BLOB_BUNDLE}`);
-            if (e.ACTION_RAN === 'success' && e.ACTION_VERIFIED !== 'true') bad.push(`composite: verified=${e.ACTION_VERIFIED}`);
-            if (bad.length) core.setFailed(bad.join('; ')); else core.info('✅ digest + blob signed and verified with the pinned key');
+            let composite;
+            if (e.ACTION_EXPECTED === 'true') {
+              // it had to run: assert it ran AND verified (no vacuous pass)
+              if (e.ACTION_RAN !== 'success' || e.ACTION_VERIFIED !== 'true') bad.push(`composite: outcome=${e.ACTION_RAN} verified=${e.ACTION_VERIFIED}`);
+              composite = `✅ signer composite ran (${e.EVENT}) and verified`;
+            } else composite = `⏭️ signer composite not run on ${e.EVENT}: its own event gate refuses that event; nothing asserted for it`;
+            await core.summary.addRaw(`### 🔏 signer composite\n\n${composite}\n`, true).write();
+            if (bad.length) core.setFailed(bad.join('; ')); else core.info(`✅ digest + blob signed and verified with the pinned key; ${composite}`);
 
       - name: 🔄 rotate-secret (1/2) — create, cas 0
         id: rot1
@@ -244,7 +255,7 @@ jobs:
             🧰 dev Vault setup=${{ steps.setup.outcome }}
             🔏 signer digest=${{ steps.digest.outcome }}
             🔏 signer blob=${{ steps.blob.outcome }}
-            🔏 signer composite (push to main)=${{ steps.action.outcome }}
+            🔏 signer composite (push to main / dispatch)=${{ steps.action.outcome }}
             ✅ verified with the pinned key=${{ steps.check.outcome }}
             🔄 rotate 1/2=${{ steps.rot1.outcome }}
             🔄 rotate 2/2=${{ steps.rot2.outcome }}

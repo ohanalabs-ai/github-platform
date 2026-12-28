@@ -142,7 +142,8 @@ A list value matches any of its entries. Check it against the planeo-infra role 
 against a dev-mode Vault service container with real GitHub OIDC tokens. It covers:
 
 - digest and blob signing, verified with a pinned key;
-- this composite on a push to main;
+- this composite on a push to main, or on `workflow_dispatch` from any branch (`signing-refs` = that ref);
+  on `pull_request` it is skipped and the summary says so, the check asserts it only when it had to run;
 - a CAS rotation through `rotate-secret`;
 - a confused-deputy refusal;
 - the `tlog: public` refusal for a simulated private repository, before any Vault call.
