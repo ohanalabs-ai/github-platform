@@ -1,0 +1,126 @@
+// 🔏 vault-transit signer — the PURE signing policy (no I/O, no clock, no env). Every rule here runs
+// before the signer touches Vault, except the key rule, which needs the key's metadata and runs right
+// after `transit/keys/<key>` is read and before anything is signed. Written so other signing actions
+// (actions/docker/attest, plan Task 1.5) can import the same `decide` and flag builders.
+//
+//   decide({ event, ref, repoVisibility, tlog, signingRefs, mode?, rekorUrl?, key? }) → { ok: true } | { ok: false, reason }
+//
+// Rules (docs: README.md):
+//   1. only `push` / `workflow_dispatch` sign — never pull_request / pull_request_target (untrusted code)
+//   2. only refs listed in signing-refs (default main,develop; a bare name = refs/heads/<name>; trailing * = prefix)
+//   3. tlog: public only on a PUBLIC repository (an unknown visibility is not public) — a private or
+//      internal repo would leak its names and digests to the public Rekor
+//   4. tlog: private needs an https rekor-url; rekor-url is refused with tlog none/public (no ambiguity)
+//   5. digest mode has no transparency log (a Transit signature over a statement): tlog must be none
+//   6. the Transit key must be an asymmetric signing key that can never leave Vault:
+//      exportable=false and allow_plaintext_backup=false
+
+export const MODES = ["cosign", "blob", "digest"] as const;
+export type Mode = (typeof MODES)[number];
+export const TLOGS = ["none", "public", "private"] as const;
+export type Tlog = (typeof TLOGS)[number];
+
+/** Events that may sign. Everything else (pull_request, pull_request_target, schedule, …) is refused. */
+export const SIGNING_EVENTS = ["push", "workflow_dispatch"];
+/** Transit key types that sign (asymmetric). */
+export const SIGNING_KEY_TYPES = ["ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "ed25519", "rsa-2048", "rsa-3072", "rsa-4096"];
+export const DEFAULT_SIGNING_REFS = "main,develop";
+
+export interface KeyFacts { exportable: boolean; allowPlaintextBackup: boolean; type?: string }
+export interface DecideInput {
+  event: string; // github.event_name
+  ref: string; // github.ref
+  repoVisibility: string; // github.event.repository.visibility: public | private | internal ("" = unknown)
+  tlog: string;
+  signingRefs: string;
+  mode?: string;
+  rekorUrl?: string;
+  /** set once transit/keys/<key> was read; absent = the pre-Vault check */
+  key?: KeyFacts;
+}
+export type Decision = { ok: true } | { ok: false; reason: string };
+
+const no = (reason: string): Decision => ({ ok: false, reason });
+
+/** "main, develop\nrefs/tags/v*" → full ref patterns. A bare name means a branch. */
+export function parseRefs(list: string): string[] {
+  return (list || "").split(/[\n,]/).map((s) => s.trim()).filter(Boolean).map((s) => (s.startsWith("refs/") ? s : `refs/heads/${s}`));
+}
+
+export function refMatches(ref: string, patterns: string[]): boolean {
+  return patterns.some((p) => (p.endsWith("*") ? ref.startsWith(p.slice(0, -1)) : ref === p));
+}
+
+export function decide(i: DecideInput): Decision {
+  const event = (i.event || "").trim();
+  if (event === "pull_request" || event === "pull_request_target") return no(`${event} events never sign (untrusted code); the push build of the merge signs`);
+  if (!SIGNING_EVENTS.includes(event)) return no(`event ${JSON.stringify(event)} does not sign (only ${SIGNING_EVENTS.join(", ")})`);
+
+  const refs = parseRefs(i.signingRefs || DEFAULT_SIGNING_REFS);
+  if (!refMatches(i.ref || "", refs)) return no(`${i.ref || "(no ref)"} is not a signing ref (${refs.join(", ")})`);
+
+  const tlog = (i.tlog || "").trim();
+  if (!(TLOGS as readonly string[]).includes(tlog)) return no(`tlog must be one of ${TLOGS.join(" | ")} (got ${JSON.stringify(i.tlog)})`);
+  if (i.mode !== undefined && !(MODES as readonly string[]).includes(i.mode)) return no(`mode must be one of ${MODES.join(" | ")} (got ${JSON.stringify(i.mode)})`);
+  const visibility = (i.repoVisibility || "").trim().toLowerCase();
+  if (tlog === "public" && visibility !== "public")
+    return no(`tlog: public is refused on a ${visibility || "repository of unknown visibility"} — its subject names and digests would be published to the public Rekor; use tlog: private (rekor-url) or none`);
+  const rekor = (i.rekorUrl || "").trim();
+  if (tlog === "private") {
+    if (!rekor) return no("tlog: private needs rekor-url (the private Rekor)");
+    if (!/^https:\/\/[^\s/?#]+[^\s?#]*$/.test(rekor)) return no("rekor-url must be an https:// URL without a query or fragment");
+  } else if (rekor) return no(`rekor-url is only used with tlog: private (tlog is ${tlog})`);
+  if (i.mode === "digest" && tlog !== "none") return no("digest mode writes no transparency log (a Transit signature over a statement): use tlog: none, or mode blob");
+
+  if (i.key) {
+    if (i.key.exportable || i.key.allowPlaintextBackup)
+      return no(`the Transit key is exportable=${i.key.exportable} allow_plaintext_backup=${i.key.allowPlaintextBackup} — refusing to sign with a key that can leave Vault`);
+    if (i.key.type !== undefined && !SIGNING_KEY_TYPES.includes(i.key.type)) return no(`the Transit key type ${JSON.stringify(i.key.type)} cannot sign (want one of ${SIGNING_KEY_TYPES.join(", ")})`);
+  }
+  return { ok: true };
+}
+
+/** `cosign version --json` → major version (0 when unknown). */
+export function cosignMajor(versionJson: string): number {
+  try {
+    const v = (JSON.parse(versionJson) as { gitVersion?: string }).gitVersion || "";
+    const m = /^v?(\d+)\./.exec(v);
+    return m ? Number(m[1]) : 0;
+  } catch { return 0; }
+}
+
+export interface FlagInput { major: number; tlog: Tlog; rekorUrl?: string }
+
+/**
+ * Key-based signing flags, classic `.sig`/`.att` layout (what policy-controller and `cosign verify --key`
+ * read). cosign v3 signs through a signing config by default, which rejects `--tlog-upload=false`; with
+ * `--use-signing-config=false` the classic `--tlog-upload` / `--rekor-url` flags apply:
+ *   none    → --tlog-upload=false
+ *   public  → (cosign's default Rekor, https://rekor.sigstore.dev)
+ *   private → --rekor-url <url>
+ * tlog none on v3 is byte-identical to actions/docker/attest's signFlags (verified there with v3.1.3).
+ */
+export function signFlags(f: FlagInput): string[] {
+  const v3 = f.major >= 3;
+  const out = ["--yes", ...(v3 ? ["--use-signing-config=false"] : [])];
+  if (f.tlog === "none") out.push("--tlog-upload=false");
+  else if (f.tlog === "private") out.push("--rekor-url", f.rekorUrl || "");
+  if (v3) out.push("--new-bundle-format=false");
+  return out;
+}
+
+/** Verification flags: none → no tlog consulted (the trust root is the key); public → default Rekor; private → --rekor-url. */
+export function verifyFlags(f: FlagInput): string[] {
+  const out: string[] = [];
+  if (f.tlog === "none") out.push("--insecure-ignore-tlog=true");
+  else if (f.tlog === "private") out.push("--rekor-url", f.rekorUrl || "");
+  if (f.major >= 3) out.push("--new-bundle-format=false");
+  return out;
+}
+
+/** A human link to a tlog entry ("" when none). */
+export function tlogLink(tlog: Tlog, index: string, rekorUrl = ""): string {
+  if (!index || tlog === "none") return "";
+  if (tlog === "public") return `https://search.sigstore.dev/?logIndex=${index}`;
+  return `${rekorUrl.replace(/\/+$/, "")}/api/v1/log/entries?logIndex=${index}`;
+}
