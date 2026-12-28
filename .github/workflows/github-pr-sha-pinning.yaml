@@ -1,28 +1,26 @@
 # 📌 github-pr-sha-pinning — SHA pinning + the GitHub workflow lockfile on every PR (devsecops-github, INTEGRATE-269).
+# Generic: usable by ANY GitHub repository with nothing but its GitHub token — no secret system, no private network,
+# no OIDC (`id-token`) and no App minting in here.
 #
-#   🔎 verify  every PR, forks included — READ token only. Runs the composite actions/github/dependencies/sha-pinning
-#              in `mode: verify`: gha-fix (reusable-workflow calls + action.y?ml) and `gh-actions-lock --verify`
-#              (step uses ↔ .github/workflows/actions.lock). Findings = annotations + a diff in the summary + a red check.
-#   🩹 fix     only with `auto-commit: true`, only for same-repo PRs, only when verify found something. Re-runs the
-#              tools in `mode: fix` with the READ token, THEN (tools done) joins the tailnet, logs in to Vault (GitHub
-#              OIDC → `vault-role`), reads the workflow-pinner GitHub App record, mints a repo-scoped App token
-#              (contents + workflows: write) and pushes ONE commit to the PR branch (no force). Neither tool ever sees
-#              the write token. The App's push re-triggers this workflow; the next verify is green.
+#   🔎 verify  every PR, forks included, READ token. The composite actions/github/dependencies/sha-pinning `mode: verify`:
+#              gha-fix (reusable-workflow calls + action.y?ml) and `gh-actions-lock --verify` (step uses ↔
+#              .github/workflows/actions.lock). Findings = annotations + a diff in the summary + a red check.
+#   🩹 fix     same-repo PRs only, only when verify found something, only with `publish-patch` or `auto-commit`.
+#              Re-runs the tools in `mode: fix` with the READ token and PUBLISHES the result as ONE binary patch
+#              (artifact `sha-pinning-patch`, 7 days; outputs patch-artifact[-id], head-sha, head-ref).
+#              `auto-commit: true` + `secrets.write-token` → the same job applies + pushes it with the composite
+#              actions/github/dependencies/sha-pinning/commit (bot commit, no force; the token only reaches the push,
+#              after the tools ran). No write-token → push from your own job (a job output cannot carry a token minted
+#              elsewhere into this reusable, so the patch is the hand-over). Our infra: see vionix-pr-sha-pinning.yaml
+#              (the enterprise example — Vault + Tailscale + a GitHub App, bound to that reusable's job_workflow_ref).
 #
-# Caller (the ref of `uses:` should itself be a SHA — gha-fix pins it for you):
+# Caller (open source — just the GitHub token; `write-token` optional):
 #   jobs:
 #     sha-pinning:
 #       uses: ohanalabs-ai/github-platform/.github/workflows/github-pr-sha-pinning.yaml@main
-#       permissions: { contents: read, pull-requests: read, id-token: write }
-#       with:
-#         auto-commit: true
-#         join-tailscale: true
-#         tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
-#         tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
-#
-# Owner prerequisites for auto-commit (see actions/github/dependencies/sha-pinning/README.md): the GitHub App
-# "vionix-workflow-pinner" installed on the repo (contents + workflows: write), its record at `app-secret-path`
-# (keys `app_id`, `private-key`) and the Vault JWT role `gha-<owner>-workflow-pinner` reading only that record.
+#       permissions: { contents: read, pull-requests: read }
+#       with: { auto-commit: true }
+#       secrets: { write-token: ${{ secrets.SHA_PINNING_WRITE_TOKEN }} }   # fine-grained PAT / App token: contents + workflows write
 name: 📌 github-pr-sha-pinning
 run-name: 📌 SHA pinning + actions.lock for ${{ github.repository }}@${{ github.head_ref || github.ref_name }}
 on:
@@ -32,7 +30,11 @@ on:
         type: string
         default: ubuntu-latest
       auto-commit:
-        description: "Same-repo PRs: push the fix as ONE commit (needs the Vault role + App record below). Forks: verify only."
+        description: "Same-repo PRs: push the fix as ONE bot commit — needs secrets.write-token (else push from your own job)"
+        type: boolean
+        default: false
+      publish-patch:
+        description: "Same-repo PRs: run the fix and publish it as the `sha-pinning-patch` artifact for a later job to push"
         type: boolean
         default: false
       lockfile:
@@ -71,42 +73,26 @@ on:
       fail-on-findings:
         type: boolean
         default: true
-      vault-url:
-        type: string
-        default: https://vault.platform.planeo.dev
-      vault-auth-path:
-        type: string
-        default: github-jwt
-      vault-role:
-        description: "Vault JWT role that reads ONLY the App record (default gha-<owner>-workflow-pinner)"
-        type: string
-        default: gha-${{ github.repository_owner }}-workflow-pinner
-      vault-audience:
-        type: string
-        default: https://github.com/${{ github.repository_owner }}
-      app-secret-path:
-        description: "KV v2 data path of the workflow-pinner GitHub App record (keys app_id, private-key)"
-        type: string
-        default: planeo/data/platform/services/github.com/vionix-workflow-pinner-app
-      join-tailscale:
-        description: "Join the tailnet before Vault (Vault is tailnet-only) — set true with auto-commit"
-        type: boolean
-        default: false
-      tailscale-oauth-client-id:
-        description: Org variable TS_FEDERATED_CLIENT_ID (not a secret)
-        type: string
-        default: ""
-      tailscale-audience:
-        description: Org variable TS_FEDERATED_AUDIENCE (not a secret)
-        type: string
-        default: ""
-      tailscale-tags:
-        type: string
-        default: tag:ci
+    secrets:
+      write-token:
+        description: "A token with contents + workflows write on this repo, e.g. a fine-grained PAT or an App token stored as a secret"
+        required: false
     outputs:
       changed:
         description: "true when verify found something not pinned / not locked"
         value: ${{ jobs.verify.outputs.changed }}
+      patch-artifact:
+        description: "Name of the published patch artifact ('' when none)"
+        value: ${{ jobs.fix.outputs.patch-artifact }}
+      patch-artifact-id:
+        description: "Id of the published patch artifact — download by id, not by name ('' when none)"
+        value: ${{ jobs.fix.outputs.patch-artifact-id }}
+      head-sha:
+        description: The PR head the patch was computed on (the push must start from exactly this commit)
+        value: ${{ jobs.fix.outputs.head-sha }}
+      head-ref:
+        description: The PR branch the patch is for
+        value: ${{ jobs.fix.outputs.head-ref }}
       commit:
         description: The auto-commit SHA ('' when none)
         value: ${{ jobs.fix.outputs.commit }}
@@ -137,7 +123,6 @@ jobs:
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: .sha-pinning-platform
           sparse-checkout: |
-            actions/github/dependencies/sha-pinning
             actions/github/run-summary
           persist-credentials: false
 
@@ -184,20 +169,24 @@ jobs:
             else await core.summary.addRaw(`## 📋 ${process.env.TITLE} — ${process.env.JOB_STATUS} (helpers not checked out)\n`, true).write();
 
   fix:
-    name: 🩹 fix (auto-commit)
+    name: 🩹 fix (publish the patch / auto-commit)
     needs: verify
-    if: always() && inputs.auto-commit && needs.verify.outputs.changed == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    if: always() && (inputs.publish-patch || inputs.auto-commit) && needs.verify.outputs.changed == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ inputs.github-actions-runner }}
     timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read # pin-scope pr-changed-files lists the PR's files
-      id-token: write # GitHub OIDC → Tailscale + Vault (no stored secret)
     env:
-      # hashicorp/vault-action exports VAULT_TOKEN only; actions/secrets/vault/revoke-token reads VAULT_ADDR too.
-      VAULT_ADDR: ${{ inputs.vault-url }}
+      # secrets are not allowed in `if:` — expose only whether one was passed
+      HAS_WRITE_TOKEN: ${{ secrets.write-token != '' }}
     outputs:
-      commit: ${{ steps.push.outputs.commit }}
+      changed: ${{ steps.fix.outputs.changed }}
+      patch-artifact: ${{ steps.upload.outputs.artifact-id != '' && 'sha-pinning-patch' || '' }}
+      patch-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      head-sha: ${{ github.event.pull_request.head.sha }}
+      head-ref: ${{ github.event.pull_request.head.ref }}
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
       - name: 📥 checkout the PR branch
         id: checkout
@@ -216,8 +205,6 @@ jobs:
           sparse-checkout: |
             actions/github/dependencies/sha-pinning
             actions/github/run-summary
-            actions/network/tailscale
-            actions/secrets/vault
           persist-credentials: false
 
       - name: 🧭 branch has not moved
@@ -233,7 +220,6 @@ jobs:
             const { default: run } = await import(`${process.env.HELPERS}/autocommit.ts`);
             await run({ core, exec, github, context });
 
-      # The tools run with the READ token, before any write credential exists in this job.
       - name: 🩹 sha-pinning fix (read token)
         id: fix
         uses: $/actions/github/dependencies/sha-pinning
@@ -251,92 +237,72 @@ jobs:
           strict-pinning: ${{ inputs.strict-pinning }}
           lookup-token: ${{ github.token }}
 
-      - name: 🌐 join the tailnet (federated identity, no secret)
-        id: join
-        if: ${{ steps.fix.outputs.changed == 'true' && inputs.join-tailscale }}
-        continue-on-error: true
-        uses: $/actions/network/tailscale/join
+      - name: 📤 publish the patch (sha-pinning-patch)
+        id: upload
+        if: ${{ steps.fix.outputs.changed == 'true' && steps.fix.outputs.diff-file != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
-          audience: ${{ inputs.tailscale-audience }}
-          tags: ${{ inputs.tailscale-tags }}
+          name: sha-pinning-patch
+          path: ${{ steps.fix.outputs.diff-file }}
+          retention-days: 7
+          if-no-files-found: error
 
-      - name: 🔐 Vault login (GitHub OIDC) + the workflow-pinner App record
-        id: vault
-        if: ${{ steps.fix.outputs.changed == 'true' && steps.join.outcome != 'failure' }}
-        continue-on-error: true
-        uses: hashicorp/vault-action@v4.0.0
-        with:
-          url: ${{ inputs.vault-url }}
-          method: jwt
-          path: ${{ inputs.vault-auth-path }}
-          role: ${{ inputs.vault-role }}
-          jwtGithubAudience: ${{ inputs.vault-audience }}
-          exportEnv: false # outputs only (masked) — the key never lands in the job env
-          exportToken: true
-          secrets: |
-            ${{ inputs.app-secret-path }} app_id | APP_ID ;
-            ${{ inputs.app-secret-path }} private-key | APP_PRIVATE_KEY
-
-      - name: 🔑 GitHub App token (this repo only; contents + workflows write)
-        id: app
-        if: ${{ steps.vault.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@v3.2.0
-        with:
-          app-id: ${{ steps.vault.outputs.APP_ID }}
-          private-key: ${{ steps.vault.outputs.APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-          permission-workflows: write
-
-      - name: 📌 commit + push (no force)
-        id: push
-        if: ${{ steps.fix.outputs.changed == 'true' }}
+      - name: ↩️ reset the tree (the patch applies to the PR head)
+        id: reset
+        if: ${{ inputs.auto-commit && env.HAS_WRITE_TOKEN == 'true' && steps.upload.outcome == 'success' }}
         uses: actions/github-script@v8.0.0
         env:
           HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/dependencies/sha-pinning
-          STEP: push
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          STEP: reset
           CHANGED_FILES: ${{ steps.fix.outputs.changed-files }}
-          APP_TOKEN: ${{ steps.app.outputs.token }}
-          JOIN_OUTCOME: ${{ steps.join.outcome }}
-          VAULT_OUTCOME: ${{ steps.vault.outcome }}
-          APP_OUTCOME: ${{ steps.app.outcome }}
         with:
           script: |
             const { default: run } = await import(`${process.env.HELPERS}/autocommit.ts`);
             await run({ core, exec, github, context });
 
-      - name: 🔒 revoke the Vault token
-        id: revoke
-        if: ${{ always() && steps.vault.outcome == 'success' }}
-        uses: $/actions/secrets/vault/revoke-token
+      - name: 📌 commit + push (secrets.write-token, no force)
+        id: commit
+        if: ${{ steps.reset.outcome == 'success' }}
+        uses: $/actions/github/dependencies/sha-pinning/commit
+        with:
+          token: ${{ secrets.write-token }}
+          patch: ${{ steps.fix.outputs.diff-file }}
+          branch: ${{ github.event.pull_request.head.ref }}
+          expected-sha: ${{ github.event.pull_request.head.sha }}
 
-      # Outcomes are passed explicitly (not toJSON(steps): the Vault login's outputs hold the App key).
+      - name: 🔑 auto-commit without a write token
+        id: no-token
+        if: ${{ inputs.auto-commit && env.HAS_WRITE_TOKEN != 'true' && steps.fix.outputs.changed == 'true' }}
+        uses: actions/github-script@v8.0.0
+        with:
+          script: |
+            const msg = 'auto-commit needs secrets.write-token, or push from your own job with actions/github/dependencies/sha-pinning/commit (see README)';
+            await core.summary.addRaw(`## 🩹 sha-pinning auto-commit — ❌ not possible\n\n${msg}. The fix is published as the \`sha-pinning-patch\` artifact.\n`, true).write();
+            core.setFailed(msg);
+
       - name: 📋 run summary
         if: ${{ always() }}
         uses: actions/github-script@v8.0.0
         env:
           HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/run-summary
-          TITLE: 🩹 sha-pinning fix (auto-commit)
+          TITLE: 🩹 sha-pinning fix
           JOB_STATUS: ${{ job.status }}
           STEP_OUTCOMES: |
             📥 checkout the PR branch=${{ steps.checkout.outcome }}
             📦 helpers=${{ steps.helpers.outcome }}
             🧭 branch has not moved=${{ steps.guard.outcome }}
             🩹 sha-pinning fix=${{ steps.fix.outcome }}
-            🌐 tailnet join=${{ steps.join.outcome }}
-            🔐 Vault login + App record=${{ steps.vault.outcome }}
-            🔑 GitHub App token=${{ steps.app.outcome }}
-            📌 commit + push=${{ steps.push.outcome }}
-            🔒 revoke the Vault token=${{ steps.revoke.outcome }}
+            📤 publish the patch=${{ steps.upload.outcome }}
+            ↩️ reset the tree=${{ steps.reset.outcome }}
+            📌 commit + push=${{ steps.commit.outcome }}
+            🔑 auto-commit without a write token=${{ steps.no-token.outcome }}
           FACTS: |
             Branch=${{ github.event.pull_request.head.ref }}
+            Head=${{ github.event.pull_request.head.sha }}
             Changed=${{ steps.fix.outputs.changed }}
             Files=${{ steps.fix.outputs.changed-files }}
-            Commit=${{ steps.push.outputs.commit }}
+            Patch artifact id=${{ steps.upload.outputs.artifact-id }}
+            Commit=${{ steps.commit.outputs.commit }}
         with:
           script: |
             const { existsSync } = await import('node:fs');
