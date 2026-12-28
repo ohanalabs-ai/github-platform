@@ -1,6 +1,7 @@
 # 🔏 docker-image-attest — attest an image DIGEST with the org's Vault Transit key (cosign
 # `hashivault://<org>-ci-images`), NO transparency log, and verify the round trip with the exported
-# public key. The signing step of the vionix supply chain, separate from the build (the builder,
+# (or PINNED, input public-key) public key; inputs tlog (none by default | public | private) + rekor-url follow
+# the vault-transit signer's rules. The signing step of the vionix supply chain, separate from the build (the builder,
 # docker-multiarch-cicd.yaml, only needs registry credentials):
 #
 #   build (docker-multiarch-cicd.yaml) ──image_ref + build_identity──► scan (docker-image-security.yaml)
@@ -84,6 +85,21 @@ on:
         description: Transit mount path.
         type: string
         default: transit
+      tlog:
+        description: "Transparency log: none (default — today's behaviour: no Rekor) | public (public repositories only; the public Rekor) | private (rekor-url). The vault-transit signer's rules."
+        type: string
+        default: none
+      rekor-url:
+        description: "tlog private: the private Rekor's https URL (public Sigstore hosts are refused)."
+        type: string
+        default: ""
+      public-key:
+        description: >-
+          Optional PINNED public key of the transit key (PEM): an https URL pinned to a commit SHA, or a path in the CALLER's repository
+          (checked out for it). The attest job refuses to sign when Vault's key is not it, and BOTH round trips
+          (attest job and the 🛡️ verify job) verify with it instead of the key exported at sign time.
+        type: string
+        default: ""
       signing-refs:
         description: Refs whose runs may sign (exact or trailing-* prefix). pull_request events never sign.
         type: string
@@ -125,6 +141,9 @@ on:
       builder-id:
         description: runDetails.builder.id of the provenance (mode provenance)
         value: ${{ jobs.attest.outputs.builder-id }}
+      sbom-attested:
+        description: '"true" when an SPDX SBOM attestation was made and verified'
+        value: ${{ jobs.attest.outputs.sbom-attested }}
 
 run-name: 🔏 attest ${{ inputs.image }}
 
@@ -143,7 +162,15 @@ jobs:
       public-key-b64: ${{ steps.attest.outputs.public-key-b64 }}
       builder-id: ${{ steps.attest.outputs.builder-id }}
       reason: ${{ steps.attest.outputs.reason }}
+      sbom-attested: ${{ steps.attest.outputs.sbom-attested }}
     steps:
+      # first: a later checkout into the workspace root would delete the helpers
+      - name: 📥 the caller's repository (the pinned public key file)
+        if: inputs.public-key != '' && !startsWith(inputs.public-key, 'https://')
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
       - name: Load the helpers (this reusable's own commit)
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -152,6 +179,7 @@ jobs:
           path: .docker-attest
           sparse-checkout: |
             actions/docker/attest
+            actions/build/signer/vault-transit
             actions/network/tailscale/join
           persist-credentials: false
 
@@ -196,6 +224,9 @@ jobs:
           transit-path: ${{ inputs.transit-path }}
           signing-refs: ${{ inputs.signing-refs }}
           signer-workflow: ${{ inputs.signer-workflow }}
+          tlog: ${{ inputs.tlog }}
+          rekor-url: ${{ inputs.rekor-url }}
+          public-key: ${{ inputs.public-key }}
           join-tailscale: "false" # joined above with the federated identity
 
   verify:
@@ -206,13 +237,21 @@ jobs:
     if: inputs.mode == 'provenance' && needs.attest.outputs.signed == 'true'
     runs-on: ${{ inputs.runs-on }}
     steps:
+      - name: 📥 the caller's repository (the pinned public key file)
+        if: inputs.public-key != '' && !startsWith(inputs.public-key, 'https://')
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
       - name: Load the helpers (this reusable's own commit)
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: ohanalabs-ai/github-platform
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: .docker-attest
-          sparse-checkout: actions/docker/attest
+          sparse-checkout: |
+            actions/docker/attest
+            actions/build/signer/vault-transit
           persist-credentials: false
 
       - name: Log in to ${{ inputs.registry }}
@@ -234,6 +273,10 @@ jobs:
           KEY_REF: ${{ needs.attest.outputs.key-ref }}
           ORG: ${{ github.repository_owner }}
           SIGNER_WORKFLOW: ${{ inputs.signer-workflow }}
+          PINNED_PUBLIC_KEY: ${{ inputs.public-key }}
+          TLOG: ${{ inputs.tlog }}
+          REKOR_URL: ${{ inputs.rekor-url }}
+          SBOM_ATTESTED: ${{ needs.attest.outputs.sbom-attested }}
           TITLE: SLSA verification (Vault Transit key, no Vault access)
         with:
           script: |

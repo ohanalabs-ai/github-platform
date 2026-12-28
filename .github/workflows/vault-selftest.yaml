@@ -1,0 +1,277 @@
+# 🧪 vault-selftest — the Vault Transit signer and rotate-secret against a REAL Vault (a dev-mode service
+# container on this runner, a fresh root token per run) and REAL GitHub OIDC tokens. Ported from PR 43
+# (vault-selftest.yaml + actions/vault/selftest.ts) onto actions/secrets/vault/lib/{client,selftest}.ts.
+# No Planeo infrastructure is touched: nothing reaches a production Vault, a registry or a transparency log.
+#
+#   🧰 setup     auth/github-selftest (jwt → GitHub's issuer); role selftest-ok bound to THIS repository_id +
+#                owner id + a per-run audience; ecdsa-p256 transit key <owner>-ci-images (non-exportable — the
+#                name the signer's key allow-list accepts; this dev Vault is throwaway); kv-v2 selftest/; the
+#                key's public PEM written to a file = the "pinned" key of the signer steps
+#   🔏 digest    the signer (sign.ts), mode digest, tlog none → Transit sign → verify with the pinned key
+#   🔏 blob      the signer, mode blob, tlog none → cosign sign-blob hashivault:// → verify-blob, pinned key
+#   🔏 action    on push to main, or workflow_dispatch on any branch (signing-refs = that ref): the signer
+#                COMPOSITE with its own event gate, mode digest; on pull_request it is skipped and the summary
+#                says "not run on pull_request" (the check never passes vacuously)
+#   🔄 rotate    rotate-secret twice: create v1 (cas 0), then v2 (cas 1)
+#   🚫 deputy    a role bound to ANOTHER repository_id refuses this job's token
+#   🚫 policy    the signer refuses tlog: public for a simulated private repository, before any Vault call
+#
+# The digest/blob steps call sign.ts directly with a simulated trusted run (EVENT_NAME=push, REF=main):
+# the signer's own event gate refuses pull_request, by design, and this job also runs on pull requests. That
+# is safe here because the Vault is throwaway and its role trusts only this repository's tokens. The unit tests
+# (node:test, no network) run in actions-typescript-selftest.yaml. Fork PRs get no OIDC token (GitHub
+# downgrades id-token: write), so the job is skipped for them.
+#
+# NOT A PATTERN TO COPY: the dev Vault's root token is predictable (selftest-<run_id>-<attempt>, visible in the
+# step env), VAULT_ALLOW_HTTP is set, and the selftest-ok role accepts pull_request tokens. All three are safe only
+# because the Vault is a runner-local, per-run, throwaway service container. A real Vault gets https, no root
+# token in CI, and roles bound to refs + events + job_workflow_ref (the signer README, "Vault roles this needs").
+name: 🧪 vault-selftest
+run-name: "🧪 vault-selftest · ${{ github.event_name }} · ${{ github.ref_name }}"
+
+on:
+  pull_request:
+    paths:
+      - "actions/secrets/vault/**"
+      - "actions/build/signer/**"
+      - ".github/workflows/vault-*.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "actions/secrets/vault/**"
+      - "actions/build/signer/**"
+      - ".github/workflows/vault-*.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: 🧪 sign · rotate · confused deputy · tlog policy (dev Vault + GitHub OIDC)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VAULT_URL: http://127.0.0.1:8200
+      VAULT_ALLOW_HTTP: "true" # the dev server only; the actions refuse http:// otherwise
+      SELFTEST_AUD: https://github.com/${{ github.repository }}/vault-selftest/${{ github.run_id }}
+      OWNER: ${{ github.repository_owner }} # the signer's key allow-list is per owner
+    services:
+      vault:
+        image: hashicorp/vault:2.0.3@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+        env:
+          VAULT_DEV_ROOT_TOKEN_ID: selftest-${{ github.run_id }}-${{ github.run_attempt }}
+          VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+          SKIP_SETCAP: "true"
+        ports:
+          - 8200:8200
+        options: >-
+          --health-cmd "VAULT_ADDR=http://127.0.0.1:8200 vault status"
+          --health-interval 2s --health-timeout 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: 🧰 configure the dev Vault like a tenant
+        id: setup
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          STEP: setup
+          VAULT_ROOT_TOKEN: selftest-${{ github.run_id }}-${{ github.run_attempt }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/actions/secrets/vault/lib/selftest.ts`);
+            await run({ core, exec, context });
+
+      - name: 🧰 install cosign (blob mode)
+        id: cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: 🧮 the subject digest (SHA-256 of the commit id)
+        id: subject
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { createHash } = await import('node:crypto');
+            core.setOutput('digest', 'sha256:' + createHash('sha256').update(process.env.GITHUB_SHA).digest('hex'));
+
+      - name: 🔏 signer, mode digest (tlog none, pinned key)
+        id: digest
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: digest
+          SUBJECT: ${{ steps.subject.outputs.digest }}
+          SUBJECT_NAME: vault-selftest/${{ github.sha }}
+          VAULT_AUTH_PATH: github-selftest
+          VAULT_ROLE: selftest-ok
+          VAULT_AUDIENCE: ${{ env.SELFTEST_AUD }}
+          TRANSIT_PATH: transit
+          TLOG: none
+          PUBLIC_KEY: ${{ steps.setup.outputs.public-key-file }}
+          SIGNING_REFS: main
+          EVENT_NAME: push # simulated trusted run (see the header)
+          REF: refs/heads/main
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/actions/build/signer/vault-transit/sign.ts`);
+            await run({ core, exec });
+
+      - name: 🔏 signer, mode blob (cosign sign-blob hashivault://, tlog none, pinned key)
+        id: blob
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          MODE: blob
+          SUBJECT_NAME: selftest-blob.txt
+          VAULT_AUTH_PATH: github-selftest
+          VAULT_ROLE: selftest-ok
+          VAULT_AUDIENCE: ${{ env.SELFTEST_AUD }}
+          TRANSIT_PATH: transit
+          TLOG: none
+          PUBLIC_KEY: ${{ steps.setup.outputs.public-key-file }}
+          SIGNING_REFS: main
+          EVENT_NAME: push # simulated trusted run (see the header)
+          REF: refs/heads/main
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        with:
+          script: |
+            const { writeFileSync } = await import('node:fs');
+            const file = `${process.env.RUNNER_TEMP}/selftest-blob.txt`;
+            writeFileSync(file, `vault-selftest ${process.env.GITHUB_SHA} ${process.env.GITHUB_RUN_ID}\n`);
+            process.env.SUBJECT = file;
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/actions/build/signer/vault-transit/sign.ts`);
+            await run({ core, exec });
+
+      - name: 🔏 the signer composite (push to main or workflow_dispatch — its own event gate passes)
+        id: action
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: ./actions/build/signer/vault-transit
+        with:
+          mode: digest
+          subject: ${{ steps.subject.outputs.digest }}
+          subject-name: vault-selftest-action/${{ github.sha }}
+          vault-url: ${{ env.VAULT_URL }}
+          vault-auth-path: github-selftest
+          vault-role: selftest-ok
+          vault-jwt-audience: ${{ env.SELFTEST_AUD }}
+          public-key: ${{ steps.setup.outputs.public-key-file }}
+          # the dispatched ref, exactly (github.ref, not ref_name: a tag stays a tag); main on push
+          signing-refs: ${{ github.event_name == 'workflow_dispatch' && github.ref || 'main' }}
+
+      - name: ✅ the signatures verified with the pinned key
+        id: check
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          DIGEST_VERIFIED: ${{ steps.digest.outputs.verified }}
+          DIGEST_SIG: ${{ steps.digest.outputs.signature }}
+          BLOB_VERIFIED: ${{ steps.blob.outputs.verified }}
+          BLOB_BUNDLE: ${{ steps.blob.outputs.bundle-path }}
+          ACTION_RAN: ${{ steps.action.outcome }}
+          ACTION_VERIFIED: ${{ steps.action.outputs.verified }}
+          ACTION_EXPECTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
+          EVENT: ${{ github.event_name }}
+        with:
+          script: |
+            const e = process.env, bad = [];
+            if (e.DIGEST_VERIFIED !== 'true' || !/^vault:v1:/.test(e.DIGEST_SIG)) bad.push(`digest: verified=${e.DIGEST_VERIFIED}`);
+            if (e.BLOB_VERIFIED !== 'true' || !e.BLOB_BUNDLE) bad.push(`blob: verified=${e.BLOB_VERIFIED} bundle=${e.BLOB_BUNDLE}`);
+            let composite;
+            if (e.ACTION_EXPECTED === 'true') {
+              // it had to run: assert it ran AND verified (no vacuous pass)
+              if (e.ACTION_RAN !== 'success' || e.ACTION_VERIFIED !== 'true') bad.push(`composite: outcome=${e.ACTION_RAN} verified=${e.ACTION_VERIFIED}`);
+              composite = `✅ signer composite ran (${e.EVENT}) and verified`;
+            } else composite = `⏭️ signer composite not run on ${e.EVENT}: its own event gate refuses that event; nothing asserted for it`;
+            await core.summary.addRaw(`### 🔏 signer composite\n\n${composite}\n`, true).write();
+            if (bad.length) core.setFailed(bad.join('; ')); else core.info(`✅ digest + blob signed and verified with the pinned key; ${composite}`);
+
+      - name: 🔄 rotate-secret (1/2) — create, cas 0
+        id: rot1
+        uses: ./actions/secrets/vault/rotate-secret
+        with:
+          vault-url: ${{ env.VAULT_URL }}
+          vault-auth-path: github-selftest
+          vault-role: selftest-ok
+          vault-jwt-audience: ${{ env.SELFTEST_AUD }}
+          kv-mount: selftest
+          secret-path: rotate/app-token
+          field: token
+
+      - name: 🔄 rotate-secret (2/2) — update, cas 1
+        id: rot2
+        uses: ./actions/secrets/vault/rotate-secret
+        with:
+          vault-url: ${{ env.VAULT_URL }}
+          vault-auth-path: github-selftest
+          vault-role: selftest-ok
+          vault-jwt-audience: ${{ env.SELFTEST_AUD }}
+          kv-mount: selftest
+          secret-path: rotate/app-token
+          field: token
+
+      - name: ✅ versions 1 then 2
+        id: rotcheck
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          V1: ${{ steps.rot1.outputs.version }}
+          P1: ${{ steps.rot1.outputs.previous-version }}
+          V2: ${{ steps.rot2.outputs.version }}
+          P2: ${{ steps.rot2.outputs.previous-version }}
+        with:
+          script: |
+            const { V1, P1, V2, P2 } = process.env;
+            if (`${P1}>${V1},${P2}>${V2}` !== '0>1,1>2') core.setFailed(`expected 0>1,1>2 — got ${P1}>${V1},${P2}>${V2}`);
+            else core.info('✅ CAS rotation: 0 → 1 → 2');
+
+      - name: 🚫 another repository's role refuses this token (confused deputy)
+        id: deputy
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          STEP: negative
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/actions/secrets/vault/lib/selftest.ts`);
+            await run({ core, exec, context });
+
+      - name: 🚫 tlog public refused for a (simulated) private repository, before any Vault call
+        id: policy
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          STEP: policy
+          VAULT_AUTH_PATH: github-selftest
+          VAULT_ROLE: selftest-ok
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/actions/secrets/vault/lib/selftest.ts`);
+            await run({ core, exec, context });
+
+      - name: 📋 run summary
+        if: always()
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          HELPERS: ${{ github.workspace }}/actions/github/run-summary
+          TITLE: 🧪 vault-selftest
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            🧰 dev Vault setup=${{ steps.setup.outcome }}
+            🔏 signer digest=${{ steps.digest.outcome }}
+            🔏 signer blob=${{ steps.blob.outcome }}
+            🔏 signer composite (push to main / dispatch)=${{ steps.action.outcome }}
+            ✅ verified with the pinned key=${{ steps.check.outcome }}
+            🔄 rotate 1/2=${{ steps.rot1.outcome }}
+            🔄 rotate 2/2=${{ steps.rot2.outcome }}
+            ✅ CAS versions=${{ steps.rotcheck.outcome }}
+            🚫 confused deputy refused=${{ steps.deputy.outcome }}
+            🚫 tlog public refused (private repo)=${{ steps.policy.outcome }}
+          FACTS: |
+            Vault=dev-mode service container (throwaway)
+            Digest key version=${{ steps.digest.outputs.key-version }}
+            Rotation=${{ steps.rot1.outputs.version }} → ${{ steps.rot2.outputs.version }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.HELPERS}/summary.ts`);
+            await run({ core, exec, github, context });

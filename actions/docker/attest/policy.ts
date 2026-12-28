@@ -1,6 +1,11 @@
 // Pure decisions for the Vault Transit signing path — when to sign, which cosign flags, and the CUE
 // the round-trip verification evaluates (the SAME predicate policy the clusters' Sigstore
 // policy-controller ClusterImagePolicy asserts — planeo-infra clusters/base/hooks/policy/).
+// The transparency-log rules and the cosign flag sets are the vault-transit signer's (one rule set for every
+// Vault Transit signer, plan Task 1.5): actions/build/signer/vault-transit/policy.ts.
+import { cosignVersionProblem, decideTlog, rekorUrlProblem, signFlags as signerSignFlags, verifyFlags as signerVerifyFlags, type Tlog } from "../../build/signer/vault-transit/policy.ts";
+
+export { cosignVersionProblem, decideTlog, rekorUrlProblem, type Tlog };
 
 export interface SignInputs {
   eventName: string; // github.event_name
@@ -50,20 +55,19 @@ export function cosignMajor(versionJson: string): number {
 }
 
 /**
- * Flags for a key-based, NO-transparency-log signature in the classic `.sig`/`.att` tag layout that
- * policy-controller and `cosign verify --key` read. cosign v3 defaults to a signing config (which
- * uploads to the public Rekor) and the new bundle format; `--tlog-upload=false` alone is rejected
- * there ("not supported with --use-signing-config") — verified with cosign v3.1.3.
+ * Flags for a key-based signature in the classic `.sig`/`.att` tag layout that policy-controller and
+ * `cosign verify --key` read. Default tlog none (today's behaviour): cosign v3 defaults to a signing config
+ * (which uploads to the public Rekor) and the new bundle format; `--tlog-upload=false` alone is rejected there
+ * ("not supported with --use-signing-config") — verified with cosign v3.1.3. public → cosign's default Rekor;
+ * private → --rekor-url. Delegates to the signer's policy.
  */
-export function signFlags(major: number): string[] {
-  return major >= 3
-    ? ["--yes", "--use-signing-config=false", "--tlog-upload=false", "--new-bundle-format=false"]
-    : ["--yes", "--tlog-upload=false"];
+export function signFlags(major: number, tlog: Tlog = "none", rekorUrl = ""): string[] {
+  return signerSignFlags({ major, tlog, rekorUrl });
 }
 
-/** Verification never consults a transparency log: the trust root is the pinned public key. */
-export function verifyFlags(major: number): string[] {
-  return major >= 3 ? ["--insecure-ignore-tlog=true", "--new-bundle-format=false"] : ["--insecure-ignore-tlog=true"];
+/** Verification: tlog none never consults a transparency log (the trust root is the public key). */
+export function verifyFlags(major: number, tlog: Tlog = "none", rekorUrl = ""): string[] {
+  return signerVerifyFlags({ major, tlog, rekorUrl });
 }
 
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
