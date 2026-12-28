@@ -217,8 +217,9 @@ export class Vault {
     const keys = (d.keys && typeof d.keys === "object" ? d.keys : {}) as Record<string, unknown>;
     return {
       type: String(d.type ?? ""),
-      exportable: d.exportable === true,
-      allowPlaintextBackup: d.allow_plaintext_backup === true,
+      // fail closed: a response without the flag (or a non-boolean) counts as exportable
+      exportable: d.exportable !== false,
+      allowPlaintextBackup: d.allow_plaintext_backup !== false,
       latestVersion: Number(d.latest_version ?? 0),
       publicKeyPem: (v: number) => {
         const e = keys[String(v)];

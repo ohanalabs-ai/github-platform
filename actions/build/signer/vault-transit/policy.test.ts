@@ -1,7 +1,7 @@
 // node --test actions/build/signer/vault-transit/policy.test.ts — pure, no I/O.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cosignMajor, decide, parseRefs, refMatches, signFlags, tlogLink, verifyFlags, type DecideInput } from "./policy.ts";
+import { cosignMajor, cosignVersionProblem, decide, isPublicSigstoreHost, parseRefs, refMatches, rekorUrlProblem, signFlags, tlogLink, verifyFlags, type DecideInput } from "./policy.ts";
 
 const OK: DecideInput = { event: "push", ref: "refs/heads/main", repoVisibility: "public", tlog: "none", signingRefs: "main,develop", mode: "cosign" };
 const reason = (i: DecideInput) => { const d = decide(i); return d.ok ? "" : d.reason; };
@@ -29,14 +29,24 @@ test("pull_request and pull_request_target never sign; neither do other events",
   for (const e of ["schedule", "workflow_run", "issue_comment", "merge_group", ""]) assert.match(reason({ ...OK, event: e }), /does not sign/);
 });
 
-test("refs outside signing-refs are refused; bare names are branches; trailing * is a prefix", () => {
+test("refs outside signing-refs are refused; bare names are branches; exact matches only", () => {
   assert.match(reason({ ...OK, ref: "refs/heads/feature/x" }), /not a signing ref \(refs\/heads\/main, refs\/heads\/develop\)/);
   assert.match(reason({ ...OK, ref: "refs/tags/v1.0.0" }), /not a signing ref/);
   assert.match(reason({ ...OK, ref: "refs/heads/mainline" }), /not a signing ref/, "exact match, not a prefix");
-  assert.equal(decide({ ...OK, ref: "refs/tags/v1.0.0", signingRefs: "main\nrefs/tags/v*" }).ok, true);
-  assert.deepEqual(parseRefs(" main , refs/tags/v*\n\ndevelop"), ["refs/heads/main", "refs/tags/v*", "refs/heads/develop"]);
+  assert.match(reason({ ...OK, ref: "refs/heads/main-evil" }), /not a signing ref/);
+  assert.equal(decide({ ...OK, ref: "refs/tags/v1.0.0", signingRefs: "main\nrefs/tags/v1.0.0" }).ok, true);
+  assert.deepEqual(parseRefs(" main , refs/tags/v1.2.3,\ndevelop\n"), ["refs/heads/main", "refs/tags/v1.2.3", "refs/heads/develop"]);
   assert.equal(refMatches("refs/heads/main", ["refs/heads/main"]), true);
   assert.equal(refMatches("", ["refs/heads/main"]), false);
+});
+
+test("M3 — a wildcard or an empty entry in signing-refs is refused (it could only widen the rule)", () => {
+  for (const bad of ["*", "refs/*", "refs/heads/*", "release/*", "refs/tags/v*", "main,,develop", "main, ,develop", ",", "ma?n", "refs/heads/../x", "main;rm"]) {
+    assert.equal(decide({ ...OK, signingRefs: bad }).ok, false, bad);
+    assert.throws(() => parseRefs(bad), /signing-refs/, bad);
+  }
+  assert.match(reason({ ...OK, signingRefs: "refs/*" }), /wildcard/);
+  assert.match(reason({ ...OK, signingRefs: "main,,develop" }), /empty entry/);
 });
 
 test("an exportable or plaintext-backup key is refused; a non-signing key type is refused", () => {
@@ -56,7 +66,7 @@ test("tlog values, rekor-url pairing, digest mode has no tlog", () => {
   assert.match(reason({ ...OK, tlog: "rekor" }), /tlog must be one of none \| public \| private/);
   assert.match(reason({ ...OK, tlog: "private" }), /needs rekor-url/);
   assert.match(reason({ ...OK, tlog: "private", rekorUrl: "http://rekor.internal" }), /https/);
-  assert.match(reason({ ...OK, tlog: "private", rekorUrl: "https://rekor.internal/?x=1" }), /https/);
+  assert.match(reason({ ...OK, tlog: "private", rekorUrl: "https://rekor.internal/?x=1" }), /query or fragment/);
   assert.match(reason({ ...OK, tlog: "none", rekorUrl: "https://rekor.internal" }), /only used with tlog: private/);
   assert.match(reason({ ...OK, tlog: "public", rekorUrl: "https://rekor.sigstore.dev" }), /only used with tlog: private/);
   assert.match(reason({ ...OK, mode: "digest", tlog: "public" }), /digest mode writes no transparency log/);
@@ -83,4 +93,31 @@ test("cosignMajor and tlogLink", () => {
   assert.equal(tlogLink("private", "7", "https://rekor.internal/"), "https://rekor.internal/api/v1/log/entries?logIndex=7");
   assert.equal(tlogLink("none", "7"), "");
   assert.equal(tlogLink("public", ""), "");
+});
+
+test("I1 — tlog: private refuses the public Sigstore logs, credentials, queries, fragments and non-URLs", () => {
+  const priv = { ...OK, repoVisibility: "private", tlog: "private" };
+  for (const u of ["https://rekor.sigstore.dev", "https://REKOR.SIGSTORE.DEV/", "https://rekor.sigstore.dev.", "https://log2025-1.rekor.sigstore.dev", "https://sigstore.dev", "https://rekor.sigstage.dev", "https://x.sigstage.dev/api"]) {
+    assert.match(reason({ ...priv, rekorUrl: u }), /PUBLIC Sigstore log/, u);
+  }
+  assert.match(reason({ ...priv, rekorUrl: "https://u:p@rekor.internal.example" }), /credentials/);
+  assert.match(reason({ ...priv, rekorUrl: "https://user@rekor.internal.example" }), /credentials/);
+  assert.match(reason({ ...priv, rekorUrl: "https://rekor.internal.example/#frag" }), /query or fragment/);
+  assert.match(reason({ ...priv, rekorUrl: "https://rekor.internal.example?" }), /query or fragment/);
+  assert.match(reason({ ...priv, rekorUrl: "rekor.internal.example" }), /not a URL/);
+  assert.match(reason({ ...priv, rekorUrl: "ftp://rekor.internal.example" }), /https/);
+  assert.deepEqual(decide({ ...priv, rekorUrl: "https://rekor.internal.example/base" }), { ok: true });
+  assert.deepEqual(decide({ ...priv, rekorUrl: "https://notsigstore.dev" }), { ok: true }, "a suffix without the dot is not sigstore.dev");
+  assert.equal(isPublicSigstoreHost("evil-sigstore.dev"), false);
+  assert.equal(rekorUrlProblem("https://rekor.internal.example"), "");
+});
+
+test("I2 — an unknown cosign version refuses any tlog but none", () => {
+  for (const t of ["public", "private"] as const) {
+    assert.match(cosignVersionProblem(0, t), /cosign version unknown/);
+    assert.match(cosignVersionProblem(1, t), /cosign version unknown/);
+    assert.equal(cosignVersionProblem(2, t), "");
+    assert.equal(cosignVersionProblem(3, t), "");
+  }
+  assert.equal(cosignVersionProblem(0, "none"), "", "tlog none fails closed on its own (v3 rejects --tlog-upload=false without the signing-config flag)");
 });

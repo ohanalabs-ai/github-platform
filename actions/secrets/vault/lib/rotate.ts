@@ -116,7 +116,7 @@ export default async function run({ core, github }: Ctx, http?: Http): Promise<v
     const cas = current?.version ?? 0;
     r.previous = cas;
     if (current && current.data[r.field] === value) throw new Error("the new value equals the current one — nothing rotated");
-    const version = await vault.kvWriteCas(r.mount, r.path, nextRecord(current?.data, r.field, value, env.KEEP_FIELDS !== "false"), cas);
+    const version = await vault.kvWriteCas(r.mount, r.path, nextRecord(current?.data, r.field, value, (env.KEEP_FIELDS || "").trim().toLowerCase() !== "false"), cas);
     r.version = version;
     core.setOutput("version", String(version));
     core.setOutput("previous-version", String(cas));

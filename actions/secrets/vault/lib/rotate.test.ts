@@ -128,6 +128,24 @@ test("rotate: a failed dispatch after the write fails the step, names the new ve
   assert.equal(v.paths().at(-1), "POST /v1/auth/token/revoke-self");
 });
 
+test("rotate: a denied KV read (403) fails the step and still revokes the token", async () => {
+  const v = fakeVault({ [`GET ${REC}`]: () => ({ status: 403, json: { errors: ["permission denied"] } }) });
+  const c = fakeCore();
+  await withEnv({}, () => run({ core: c.core, github: {} }, v.http));
+  assert.match(c.failed(), /HTTP 403/);
+  assert.deepEqual(v.paths(), ["POST /v1/auth/github-jwt/login", `GET ${REC}`, "POST /v1/auth/token/revoke-self"]);
+});
+
+test("rotate: keep-fields is case-insensitive", async () => {
+  let written: { data: Record<string, string> } | undefined;
+  const v = fakeVault({
+    [`GET ${REC}`]: () => ({ status: 200, json: { data: { data: { value: "old", user: "svc" }, metadata: { version: 1 } } } }),
+    [`POST ${REC}`]: (req) => { written = JSON.parse(req.body!); return { status: 200, json: { data: { version: 2 } } }; },
+  });
+  await withEnv({ KEEP_FIELDS: "False" }, () => run({ core: fakeCore().core, github: {} }, v.http));
+  assert.deepEqual(Object.keys(written!.data), ["value"]);
+});
+
 test("rotate: an unchanged value is refused (nothing rotated)", async () => {
   const v = fakeVault({ [`GET ${REC}`]: () => ({ status: 200, json: { data: { data: { value: "same" }, metadata: { version: 3 } } } }) });
   const c = fakeCore();

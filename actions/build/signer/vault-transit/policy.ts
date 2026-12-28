@@ -7,10 +7,12 @@
 //
 // Rules (docs: README.md):
 //   1. only `push` / `workflow_dispatch` sign — never pull_request / pull_request_target (untrusted code)
-//   2. only refs listed in signing-refs (default main,develop; a bare name = refs/heads/<name>; trailing * = prefix)
+//   2. only refs listed in signing-refs (default main,develop; a bare name = refs/heads/<name>; exact refs only,
+//      a wildcard or an empty entry is refused)
 //   3. tlog: public only on a PUBLIC repository (an unknown visibility is not public) — a private or
 //      internal repo would leak its names and digests to the public Rekor
-//   4. tlog: private needs an https rekor-url; rekor-url is refused with tlog none/public (no ambiguity)
+//   4. tlog: private needs an https rekor-url that is not a public Sigstore host (no credentials, query or
+//      fragment); rekor-url is refused with tlog none/public (no ambiguity)
 //   5. digest mode has no transparency log (a Transit signature over a statement): tlog must be none
 //   6. the Transit key must be an asymmetric signing key that can never leave Vault:
 //      exportable=false and allow_plaintext_backup=false
@@ -42,13 +44,50 @@ export type Decision = { ok: true } | { ok: false; reason: string };
 
 const no = (reason: string): Decision => ({ ok: false, reason });
 
-/** "main, develop\nrefs/tags/v*" → full ref patterns. A bare name means a branch. */
+const REF_NAME = /^(?:refs\/(?:heads|tags)\/)?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
+/**
+ * "main, develop" → exact full refs (a bare name = refs/heads/<name>). signing-refs is caller input, so it can
+ * only NARROW the rule: a wildcard (`*`, `refs/*`, `release/*`) or an empty entry (`main,,develop`) is refused —
+ * throws. Exact refs only; the Vault role's bound claims stay the real gate.
+ */
 export function parseRefs(list: string): string[] {
-  return (list || "").split(/[\n,]/).map((s) => s.trim()).filter(Boolean).map((s) => (s.startsWith("refs/") ? s : `refs/heads/${s}`));
+  const v = (list || "").trim();
+  if (!v) return [];
+  return v.split(/\s*(?:,|\n)\s*/).map((s) => {
+    if (!s) throw new Error(`signing-refs has an empty entry (${JSON.stringify(list)})`);
+    if (/[*?\[\]]/.test(s)) throw new Error(`signing-refs entry ${JSON.stringify(s)} is a wildcard — only exact refs (main, develop, refs/tags/v1.2.3)`);
+    if (!REF_NAME.test(s) || s.split("/").some((x) => x === "." || x === "..")) throw new Error(`signing-refs entry ${JSON.stringify(s)} is not a branch name or a refs/heads|tags/ ref`);
+    return s.startsWith("refs/") ? s : `refs/heads/${s}`;
+  });
 }
 
-export function refMatches(ref: string, patterns: string[]): boolean {
-  return patterns.some((p) => (p.endsWith("*") ? ref.startsWith(p.slice(0, -1)) : ref === p));
+/** Exact match only. */
+export function refMatches(ref: string, refs: string[]): boolean {
+  return refs.includes(ref);
+}
+
+/** Public Sigstore transparency logs — never a `private` Rekor. */
+export function isPublicSigstoreHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, "");
+  return h === "sigstore.dev" || h.endsWith(".sigstore.dev") || h === "sigstage.dev" || h.endsWith(".sigstage.dev");
+}
+
+/** rekor-url for tlog private: https, no credentials/query/fragment, not a public Sigstore host. → reason or "". */
+export function rekorUrlProblem(u: string): string {
+  let url: URL;
+  try { url = new URL(u); } catch { return `rekor-url ${JSON.stringify(u)} is not a URL`; }
+  if (url.protocol !== "https:") return "rekor-url must be https://";
+  if (url.username || url.password) return "rekor-url must not carry credentials";
+  if (url.search || url.hash || u.includes("?") || u.includes("#")) return "rekor-url must not carry a query or fragment";
+  if (isPublicSigstoreHost(url.hostname)) return `rekor-url ${url.hostname} is the PUBLIC Sigstore log — tlog: private needs the org's private Rekor (use tlog: public, on a public repository only)`;
+  return "";
+}
+
+/** The cosign version decides the flag set; an unknown version may silently drop --use-signing-config=false. */
+export function cosignVersionProblem(major: number, tlog: Tlog): string {
+  if (tlog !== "none" && !(major >= 2)) return `cosign version unknown (\`cosign version --json\` gave no major) — refusing tlog: ${tlog}, whose flags depend on it`;
+  return "";
 }
 
 export function decide(i: DecideInput): Decision {
@@ -56,7 +95,8 @@ export function decide(i: DecideInput): Decision {
   if (event === "pull_request" || event === "pull_request_target") return no(`${event} events never sign (untrusted code); the push build of the merge signs`);
   if (!SIGNING_EVENTS.includes(event)) return no(`event ${JSON.stringify(event)} does not sign (only ${SIGNING_EVENTS.join(", ")})`);
 
-  const refs = parseRefs(i.signingRefs || DEFAULT_SIGNING_REFS);
+  let refs: string[];
+  try { refs = parseRefs(i.signingRefs || DEFAULT_SIGNING_REFS); } catch (e) { return no((e as Error).message); }
   if (!refMatches(i.ref || "", refs)) return no(`${i.ref || "(no ref)"} is not a signing ref (${refs.join(", ")})`);
 
   const tlog = (i.tlog || "").trim();
@@ -68,7 +108,8 @@ export function decide(i: DecideInput): Decision {
   const rekor = (i.rekorUrl || "").trim();
   if (tlog === "private") {
     if (!rekor) return no("tlog: private needs rekor-url (the private Rekor)");
-    if (!/^https:\/\/[^\s/?#]+[^\s?#]*$/.test(rekor)) return no("rekor-url must be an https:// URL without a query or fragment");
+    const problem = rekorUrlProblem(rekor);
+    if (problem) return no(problem);
   } else if (rekor) return no(`rekor-url is only used with tlog: private (tlog is ${tlog})`);
   if (i.mode === "digest" && tlog !== "none") return no("digest mode writes no transparency log (a Transit signature over a statement): use tlog: none, or mode blob");
 

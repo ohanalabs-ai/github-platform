@@ -3,10 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import run, { cosignEnv, loadPublicKey, parseInputs, parsePredicates, sameKey, signArgs, tlogIndex, verifyArgs } from "./sign.ts";
+import run, { cosignEnv, cosignEnvAllowed, loadPublicKey, parseInputs, parsePredicates, sameKey, signArgs, tlogIndex, verifyArgs } from "./sign.ts";
 import { STATEMENT_TYPE, verifyStatement } from "../../../secrets/vault/lib/sign-digest.ts";
 import type { Http, HttpRequest } from "../../../secrets/vault/lib/client.ts";
 
@@ -44,15 +44,21 @@ function fakeVault(o: FakeVaultOpts = {}) {
   return { http, calls, paths: () => calls.map((c) => `${c.method} ${new URL(c.url).pathname}`) };
 }
 
-interface ExecCall { cmd: string; args: string[]; env: Record<string, string> }
-function fakeExec(o: { fail?: Record<string, number>; stderr?: Record<string, string>; stdout?: Record<string, string> } = {}) {
+interface ExecCall { cmd: string; args: string[]; env: Record<string, string>; keyFile?: string }
+/** A fake cosign. `signedBy`: the PEM of the key that "really" signed — verify then checks the --key file against it (a real two-key check). */
+function fakeExec(o: { fail?: Record<string, number>; stderr?: Record<string, string>; stdout?: Record<string, string>; version?: string; signedBy?: string } = {}) {
   const calls: ExecCall[] = [];
   return {
     calls,
     exec: {
       getExecOutput: async (cmd: string, args: string[] = [], opts: { env?: Record<string, string> } = {}) => {
-        calls.push({ cmd, args, env: opts.env ?? {} });
-        if (args[0] === "version") return { exitCode: 0, stdout: '{"gitVersion":"v3.1.3"}', stderr: "" };
+        const call: ExecCall = { cmd, args, env: opts.env ?? {} };
+        calls.push(call);
+        if (args[0] === "version") return { exitCode: 0, stdout: o.version ?? '{"gitVersion":"v3.1.3"}', stderr: "" };
+        if (args[0]?.startsWith("verify") && args.includes("--key")) {
+          call.keyFile = readFileSync(args[args.indexOf("--key") + 1], "utf8");
+          if (o.signedBy !== undefined && !sameKey(call.keyFile, o.signedBy)) return { exitCode: 1, stdout: "", stderr: "Error: no matching signatures: invalid signature when validating ASN.1 encoded signature" };
+        }
         return { exitCode: o.fail?.[args[0]] ?? 0, stdout: o.stdout?.[args[0]] ?? "", stderr: o.stderr?.[args[0]] ?? "" };
       },
     },
@@ -172,7 +178,9 @@ test("Review Focus 4 — a failed cosign sign STILL revokes the token", async ()
   const v = fakeVault();
   const c = fakeCore();
   await withEnv({ MODE: "cosign", SUBJECT: IMAGE }, () => run({ core: c.core, exec: fakeExec({ fail: { sign: 1 }, stderr: { sign: "error: signing: transit 403" } }).exec }, { http: v.http }));
-  assert.match(c.failed(), /cosign sign failed \(exit 1\): error: signing: transit 403/);
+  assert.match(c.failed(), /cosign sign failed \(exit 1\) — see the step log/);
+  assert.ok(c.order.some((l) => l.startsWith("warning:") && l.includes("error: signing: transit 403")), "stderr goes to the log");
+  assert.doesNotMatch(c.summary.join(""), /transit 403/, "M5: cosign stderr never reaches the step summary");
   assert.equal(v.paths().at(-1), "POST /v1/auth/token/revoke-self");
 });
 
@@ -228,6 +236,7 @@ test("blob, tlog none: exact cosign argv (no secrets), VAULT_TOKEN only in the s
   assert.equal(sign.env.VAULT_ADDR, "https://vault.platform.example");
   assert.equal(sign.env.TRANSIT_SECRET_ENGINE_PATH, "transit");
   assert.equal(sign.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined, "the OIDC request credential does not reach cosign");
+  assert.deepEqual(Object.keys(sign.env).filter((k) => /^(INPUT_|ACTIONS_|GITHUB_)/.test(k)), [], "no runner / job credentials");
   assert.equal(x.calls[2].env.VAULT_TOKEN, undefined, "verify runs with the public key only");
   for (const cl of x.calls) assertNoSecretsIn(cl.args.join(" "), "argv");
   assert.equal(process.env.VAULT_TOKEN, undefined, "never exported to the job env");
@@ -276,6 +285,43 @@ test("cosign, tlog public (public repo): default Rekor (no --rekor-url, no --tlo
   assert.match(c.summary.join(""), /search\.sigstore\.dev\/\?logIndex=99/);
 });
 
+test("Review Focus 3, cosign mode — two keys: Vault reports the pinned key A but the signature is B's → cosign verify with A fails, verified=false", async () => {
+  const v = fakeVault({ reportPem: A.pem });
+  const c = fakeCore();
+  const pinnedFile = pemFile("pinned-a5.pem", A.pem);
+  const x = fakeExec({ signedBy: B.pem });
+  await withEnv({ MODE: "cosign", SUBJECT: IMAGE, PUBLIC_KEY: pinnedFile }, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+  assert.equal(c.out.verified, "false");
+  assert.match(c.failed(), /did not verify with the pinned public key/);
+  const verify = x.calls.find((cl) => cl.args[0] === "verify")!;
+  assert.equal(verify.keyFile, readFileSync(pinnedFile, "utf8"), "the verify key file holds exactly the pinned PEM");
+  assert.equal(v.paths().at(-1), "POST /v1/auth/token/revoke-self");
+});
+
+test("cosign mode — the pinned PEM is exactly what verify reads, and the same key verifies", async () => {
+  const pinnedPem = A.pem.replace(/\n/g, "\r\n") + "\n"; // a differently formatted copy of the same key
+  const v = fakeVault({ reportPem: A.pem });
+  const c = fakeCore();
+  const x = fakeExec({ signedBy: A.pem });
+  await withEnv({ MODE: "cosign", SUBJECT: IMAGE, PUBLIC_KEY: pemFile("pinned-a6.pem", pinnedPem) }, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+  assert.equal(c.failed(), "");
+  assert.equal(c.out.verified, "true");
+  for (const cl of x.calls.filter((cl) => cl.args[0].startsWith("verify"))) assert.equal(cl.keyFile, pinnedPem, "byte for byte the pinned file, not Vault's PEM");
+});
+
+test("I2 — an unparseable cosign version with tlog public/private is refused before any Vault call", async () => {
+  for (const [vars, version] of [[{ TLOG: "public" }, "garbage"], [{ TLOG: "private", REKOR_URL: "https://rekor.internal.example", REPO_VISIBILITY: "private" }, '{"gitVersion":"devel"}']] as const) {
+    const v = fakeVault();
+    const c = fakeCore();
+    const x = fakeExec({ version });
+    await withEnv({ MODE: "cosign", SUBJECT: IMAGE, ...vars }, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+    assert.match(c.failed(), /cosign version unknown/);
+    assert.equal(v.calls.length, 0);
+    assert.equal(c.auds.length, 0);
+    assert.deepEqual(x.calls.map((cl) => cl.args[0]), ["version"]);
+  }
+});
+
 test("cosign: a pinned key the signature does not verify with → verified=false and the step fails", async () => {
   const v = fakeVault();
   const c = fakeCore();
@@ -304,6 +350,7 @@ test("parseInputs: modes, digest-pinned images, blob path, predicates only for c
   assert.throws(() => parseInputs({ ...base, MODE: "cosign", SUBJECT: `ghcr.io/o/i@${D} --x` }), /pinned by digest/);
   assert.throws(() => parseInputs({ ...base, MODE: "digest", SUBJECT: "sha256:xyz", SUBJECT_NAME: "n" }), /subject-digest/);
   assert.throws(() => parseInputs({ ...base, MODE: "blob", SUBJECT: "" }), /file path/);
+  assert.throws(() => parseInputs({ ...base, MODE: "blob", SUBJECT: "--output-signature=/tmp/x" }), /must not start with '-'/);
   assert.throws(() => parseInputs({ ...base, MODE: "blob", SUBJECT: "f", ATTEST_PREDICATES: "spdxjson=x" }), /only for mode cosign/);
   assert.throws(() => parseInputs({ MODE: "blob", SUBJECT: "f", TRANSIT_KEY: "../k" }), /invalid transit-key/);
   assert.equal(parseInputs({ ...base, MODE: "cosign", SUBJECT: `oci://${IMAGE}` }).subject, IMAGE);
@@ -326,6 +373,23 @@ test("loadPublicKey: a file or an https URL, must be a PEM public key; sameKey c
 test("helpers: cosignEnv strips tokens unless asked, argv builders, tlogIndex", () => {
   const e = cosignEnv({ PATH: "/bin", VAULT_TOKEN: "leaked", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t" }, null, "transit", "");
   assert.deepEqual(e, { PATH: "/bin" });
+  // M1 — the allow-list
+  const runner = {
+    PATH: "/bin", HOME: "/home/runner", TMPDIR: "/tmp", DOCKER_CONFIG: "/d", HTTPS_PROXY: "http://p", no_proxy: "localhost",
+    SIGSTORE_REKOR_PUBLIC_KEY: "/rk.pem", COSIGN_REPOSITORY: "ghcr.io/o/sigs", COSIGN_EXPERIMENTAL: "1",
+    COSIGN_PASSWORD: "pw", "INPUT_GITHUB-TOKEN": "ghs_x", INPUT_SCRIPT: "s", ACTIONS_RUNTIME_TOKEN: "rt", ACTIONS_RESULTS_URL: "u",
+    ACTIONS_ID_TOKEN_REQUEST_URL: "u", GITHUB_TOKEN: "ghs_y", VAULT_ADDR: "https://other", VAULT_TOKEN: "caller", VAULT_CACERT: "/x", VAULT_NAMESPACE: "n",
+    RUNNER_TEMP: "/rt", NODE_OPTIONS: "--require x", AWS_SECRET_ACCESS_KEY: "aws",
+  };
+  assert.deepEqual(cosignEnv(runner, null, "transit", ""), {
+    PATH: "/bin", HOME: "/home/runner", TMPDIR: "/tmp", DOCKER_CONFIG: "/d", HTTPS_PROXY: "http://p", no_proxy: "localhost",
+    SIGSTORE_REKOR_PUBLIC_KEY: "/rk.pem", COSIGN_REPOSITORY: "ghcr.io/o/sigs", COSIGN_EXPERIMENTAL: "1",
+  });
+  const signing = cosignEnv(runner, { url: "https://v", token: "tok" }, "transit", "");
+  assert.equal(signing.VAULT_TOKEN, "tok");
+  assert.equal(signing.VAULT_ADDR, "https://v");
+  assert.equal(signing.VAULT_CACERT, undefined, "a caller's VAULT_* never passes");
+  for (const k of ["COSIGN_PASSWORD", "INPUT_GITHUB-TOKEN", "ACTIONS_RUNTIME_TOKEN", "GITHUB_TOKEN"]) assert.equal(cosignEnvAllowed(k), false, k);
   const w = cosignEnv({ PATH: "/bin" }, { url: "https://v", token: "tok", namespace: "ns" }, "transit-x", "/ca.pem");
   assert.deepEqual(w, { PATH: "/bin", VAULT_ADDR: "https://v", VAULT_TOKEN: "tok", TRANSIT_SECRET_ENGINE_PATH: "transit-x", VAULT_NAMESPACE: "ns", VAULT_CACERT: "/ca.pem" });
   const i = parseInputs({ MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "k", TLOG: "none" });

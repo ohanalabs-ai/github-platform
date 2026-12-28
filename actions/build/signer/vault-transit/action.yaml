@@ -52,7 +52,7 @@ inputs:
     required: false
     default: none
   rekor-url:
-    description: "tlog private: the private Rekor's https URL"
+    description: "tlog private: the private Rekor's https URL (a public Sigstore host, credentials, a query or a fragment are refused)"
     required: false
     default: ""
   public-key:
@@ -64,7 +64,7 @@ inputs:
     required: false
     default: ""
   signing-refs:
-    description: "Refs allowed to sign (comma/newline; a bare name = refs/heads/<name>; trailing * = prefix). Never pull_request events."
+    description: "Refs allowed to sign (comma/newline; exact refs only, a bare name = refs/heads/<name>; a wildcard or empty entry is refused). Never pull_request events."
     required: false
     default: "main,develop"
 outputs:

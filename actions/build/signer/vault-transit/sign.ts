@@ -25,7 +25,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { decodeCa, loginFromEnv, type Http, type Vault } from "../../../secrets/vault/lib/client.ts";
 import { statement, validateSubject, verifyStatement, type Signer } from "../../../secrets/vault/lib/sign-digest.ts";
-import { cosignMajor, decide, signFlags, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
+import { cosignMajor, cosignVersionProblem, decide, signFlags, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
 
 // Minimal shapes of what actions/github-script injects (type-only, erased at load time).
 export interface Core {
@@ -87,6 +87,7 @@ export function parseInputs(env: NodeJS.ProcessEnv): Inputs {
     subject = subject.replace(/^oci:\/\//, "");
     if (!IMAGE_REF.test(subject)) throw new Error("subject must be pinned by digest for mode cosign: <registry>/<repo>@sha256:<64 hex> (a tag can move after signing)");
   } else if (!subject) throw new Error("subject (a file path) is required for mode blob");
+  else if (subject.startsWith("-")) throw new Error("subject must not start with '-' (cosign would read it as a flag); prefix it with ./");
   const transitKey = (env.TRANSIT_KEY || "").trim();
   if (!KEY.test(transitKey)) throw new Error(`invalid transit-key ${JSON.stringify(transitKey)}`);
   const predicates = parsePredicates(env.ATTEST_PREDICATES || "");
@@ -133,11 +134,22 @@ export function sameKey(a: string, b: string): boolean {
   } catch { return false; }
 }
 
-/** The env of a cosign child process. Strips the OIDC request credentials; adds the Vault token only when asked. */
+/** Variables cosign may see (allow-list): nothing of the runner's, github-script's or the job's credentials. */
+export const COSIGN_ENV_NAMES = ["PATH", "HOME", "TMPDIR", "DOCKER_CONFIG", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
+export function cosignEnvAllowed(name: string): boolean {
+  if (COSIGN_ENV_NAMES.includes(name)) return true;
+  if (name.startsWith("SIGSTORE_")) return true;
+  return name.startsWith("COSIGN_") && name !== "COSIGN_PASSWORD";
+}
+
+/**
+ * The env of a cosign child process, built from an allow-list (never INPUT_*, ACTIONS_*, GITHUB_TOKEN or a
+ * caller's VAULT_*). The Vault variables (VAULT_ADDR, VAULT_TOKEN, VAULT_NAMESPACE, VAULT_CACERT,
+ * TRANSIT_SECRET_ENGINE_PATH) are added only for the sign/attest calls (`vault` given).
+ */
 export function cosignEnv(base: NodeJS.ProcessEnv, vault: { url: string; token: string; namespace?: string } | null, transitPath: string, caFile: string): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(base)) if (v !== undefined) env[k] = v;
-  for (const k of ["VAULT_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "VAULT_CA_CERT"]) delete env[k];
+  for (const [k, v] of Object.entries(base)) if (v !== undefined && cosignEnvAllowed(k)) env[k] = v;
   if (vault) {
     env.VAULT_ADDR = vault.url;
     env.VAULT_TOKEN = vault.token;
@@ -223,6 +235,14 @@ export default async function run({ core, exec }: Ctx, deps: Deps = {}): Promise
       writeFileSync(caFile, decodeCa(ca));
     }
 
+    // the cosign flag set depends on its version: an unknown version with a tlog fails here, before any Vault call
+    let major = 0;
+    if (i.mode !== "digest") {
+      major = cosignMajor((await exec.getExecOutput("cosign", ["version", "--json"], { silent: true, ignoreReturnCode: true })).stdout);
+      const vp = cosignVersionProblem(major, i.tlog);
+      if (vp) throw new Error(`refused: ${vp}`);
+    }
+
     // 2. login (masks the JWT and the token before any log line)
     vault = await loginFromEnv(core, env, deps.http);
 
@@ -249,12 +269,15 @@ export default async function run({ core, exec }: Ctx, deps: Deps = {}): Promise
     } else {
       r.version = k.latestVersion; // cosign's hashivault KMS signs with the latest version
       const bundle = i.mode === "blob" ? join(tmp, `${basename(i.subject)}.cosign-bundle.json`) : "";
-      const major = cosignMajor((await exec.getExecOutput("cosign", ["version", "--json"], { silent: true, ignoreReturnCode: true })).stdout);
       const withToken = cosignEnv(env, vault, i.transitPath, caFile);
       let signature = "";
       for (const args of signArgs(i, major, bundle)) {
         const o = await exec.getExecOutput("cosign", args, { env: withToken, ignoreReturnCode: true });
-        if (o.exitCode !== 0) throw new Error(`cosign ${args[0]} failed (exit ${o.exitCode}): ${(o.stderr || "").trim().split("\n").slice(-2).join(" ").slice(0, 300)}`);
+        if (o.exitCode !== 0) {
+          // stderr goes to the (masked) log only, never into the step summary
+          core.warning(`cosign ${args[0]}: ${(o.stderr || "").trim().split("\n").slice(-2).join(" ").slice(0, 300)}`);
+          throw new Error(`cosign ${args[0]} failed (exit ${o.exitCode}) — see the step log`);
+        }
         r.tlogIndex = r.tlogIndex || tlogIndex(`${o.stdout}\n${o.stderr}`);
         if (args[0] === "sign-blob") signature = (o.stdout || "").trim().split("\n").filter(Boolean).at(-1) || "";
       }

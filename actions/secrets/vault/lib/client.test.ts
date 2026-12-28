@@ -135,6 +135,24 @@ test("transitKey: flags, latest version and per-version public keys", async () =
   assert.equal(k.publicKeyPem(3), "");
 });
 
+test("M4 — transitKey fails closed: a response without the exportable / plaintext-backup flags counts as exportable", async () => {
+  const { http } = fakeVault({
+    "POST /v1/auth/github-jwt/login": () => LOGIN,
+    "GET /v1/transit/keys/k": () => ({ status: 200, json: { data: { type: "ecdsa-p256", latest_version: 1, keys: { "1": { public_key: "PEM1" } } } } }),
+    "GET /v1/transit/keys/s": () => ({ status: 200, json: { data: { type: "ecdsa-p256", exportable: "false", allow_plaintext_backup: false, latest_version: 1, keys: {} } } }),
+    "GET /v1/transit/keys/ok": () => ({ status: 200, json: { data: { type: "ecdsa-p256", exportable: false, allow_plaintext_backup: false, latest_version: 1, keys: {} } } }),
+  });
+  const v = new Vault("https://vault.example.com", { http });
+  await v.login("github-jwt", "r", "j");
+  const k = await v.transitKey("transit", "k");
+  assert.equal(k.exportable, true);
+  assert.equal(k.allowPlaintextBackup, true);
+  assert.equal((await v.transitKey("transit", "s")).exportable, true, "a string is not false");
+  const ok = await v.transitKey("transit", "ok");
+  assert.equal(ok.exportable, false);
+  assert.equal(ok.allowPlaintextBackup, false);
+});
+
 test("kvRead: null on 404, data + version on 200, VaultError otherwise; kvWriteCas sends options.cas", async () => {
   let written: unknown;
   const { http } = fakeVault({

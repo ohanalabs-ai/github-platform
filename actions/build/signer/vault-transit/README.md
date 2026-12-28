@@ -43,11 +43,17 @@ The signer runs `decide()` **before any Vault call**: before the OIDC token is r
 key is loaded. It refuses, and fails the step, in these cases:
 
 - The event is `pull_request` or `pull_request_target`, or any event other than `push` or `workflow_dispatch`.
-- `github.ref` is not in `signing-refs`. A bare name means `refs/heads/<name>`, and a trailing `*` means a prefix.
+- `github.ref` is not in `signing-refs`. Refs match exactly; a bare name means `refs/heads/<name>`. A wildcard
+  (`*`, `refs/*`, `release/*`) or an empty entry is refused, because `signing-refs` is caller input and may only
+  narrow the rule. The Vault role's bound claims remain the real gate.
 - `tlog: public` is requested on a repository whose `github.event.repository.visibility` is not `public`.
   Private, internal and unknown visibilities are all refused, because the subject names and digests would
   otherwise be published to the public Rekor.
-- `tlog: private` has no `https://` `rekor-url`, or a `rekor-url` is given with `tlog: none` or `tlog: public`.
+- `tlog: private` has no `rekor-url`, or a `rekor-url` that is not `https://`, carries credentials, a query or a
+  fragment, or names a public Sigstore log (`*.sigstore.dev`, `*.sigstage.dev`). A `rekor-url` given with
+  `tlog: none` or `tlog: public` is also refused.
+- `tlog` is `public` or `private` and `cosign version --json` gives no usable version: the flag set depends on
+  it, so the signer refuses before the Vault login.
 - `tlog` is anything other than `none` in `mode: digest`.
 
 After reading `transit/keys/<key>`, and before anything is signed, the signer also refuses:
@@ -66,10 +72,13 @@ byte-identical to attest's today: `--use-signing-config=false --tlog-upload=fals
 
 - `loginFromEnv` (`secrets/vault/lib/client.ts`) passes the GitHub JWT and the Vault client token to
   `core.setSecret` before any log line.
-- The token reaches cosign **only** through the child-process `env` of the sign and attest `exec` calls, as
-  `VAULT_TOKEN` alongside `VAULT_ADDR`, `TRANSIT_SECRET_ENGINE_PATH` and `VAULT_CACERT`. It never goes on
-  argv, and is never passed to `exportVariable`. The OIDC request credentials (`ACTIONS_ID_TOKEN_REQUEST_*`)
-  are stripped from that env.
+- cosign's child env is an **allow-list**: `PATH`, `HOME`, `TMPDIR`, `DOCKER_CONFIG`, the proxy variables,
+  `SIGSTORE_*` and `COSIGN_*` (except `COSIGN_PASSWORD`). Nothing else from the runner passes, so no
+  `INPUT_*` (github-script's token), `ACTIONS_*`, `GITHUB_TOKEN` or a caller's `VAULT_*`.
+- The token reaches cosign **only** through that env for the sign and attest `exec` calls, as `VAULT_TOKEN`
+  alongside `VAULT_ADDR`, `TRANSIT_SECRET_ENGINE_PATH`, `VAULT_NAMESPACE` and `VAULT_CACERT`. It never goes on
+  argv, and is never passed to `exportVariable`.
+- cosign's stderr goes to the (masked) step log only, never to the run summary.
 - The verify calls get no token at all.
 - `revoke-self` runs in `finally`, including when the Transit sign or cosign fails.
 
