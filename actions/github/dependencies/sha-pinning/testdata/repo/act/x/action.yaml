@@ -1,0 +1,9 @@
+name: 🧪 sha-pinning fixture composite
+description: Fixture for sha-pinning-selftest — gha-fix must SHA-pin the `uses:` below.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/fixture
+        key: fixture
