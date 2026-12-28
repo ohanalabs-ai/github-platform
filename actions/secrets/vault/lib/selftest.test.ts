@@ -37,7 +37,7 @@ test("pure parts: claims bound to this repository + owner; the role and the poli
   assert.deepEqual(r.bound_audiences, ["aud-x"]);
   assert.equal(r.user_claim, "repository_id");
   assert.throws(() => roleBody("", {}), /SELFTEST_AUD/);
-  assert.match(selftestPolicy(), /transit\/sign\/selftest-images\/\*/);
+  assert.match(selftestPolicy("ohanalabs-ai-ci-images"), /transit\/sign\/ohanalabs-ai-ci-images\/\*/);
   assert.doesNotMatch(selftestPolicy(), /transit\/verify|export/);
 });
 
@@ -50,12 +50,12 @@ test("setup: mounts, key (non-exportable), roles, and the pinned public key file
   };
   const c = fakeCore();
   const tmp = mkdtempSync(join(tmpdir(), "selftest-"));
-  await withEnv({ STEP: "setup", VAULT_URL: "http://127.0.0.1:8200", VAULT_ROOT_TOKEN: "root", SELFTEST_AUD: "aud", RUNNER_TEMP: tmp }, () => run({ core: c.core, context: { payload } }, http));
+  await withEnv({ STEP: "setup", VAULT_URL: "http://127.0.0.1:8200", VAULT_ROOT_TOKEN: "root", SELFTEST_AUD: "aud", RUNNER_TEMP: tmp, OWNER: "OhanaLabs-AI" }, () => run({ core: c.core, context: { payload } }, http));
   const paths = calls.map((x) => `${x.method} ${new URL(x.url).pathname}`);
-  assert.ok(paths.includes("POST /v1/transit/keys/selftest-images"));
-  assert.deepEqual(JSON.parse(calls.find((x) => x.url.endsWith("/transit/keys/selftest-images") && x.method === "POST")!.body!), { type: "ecdsa-p256", exportable: false, allow_plaintext_backup: false });
+  assert.ok(paths.includes("POST /v1/transit/keys/ohanalabs-ai-ci-images"));
+  assert.deepEqual(JSON.parse(calls.find((x) => x.url.endsWith("/transit/keys/ohanalabs-ai-ci-images") && x.method === "POST")!.body!), { type: "ecdsa-p256", exportable: false, allow_plaintext_backup: false });
   assert.equal(JSON.parse(calls.find((x) => x.url.endsWith("/role/selftest-other"))!.body!).bound_claims.repository_id, "1");
-  assert.equal(c.out["public-key-file"], join(tmp, "selftest-images.pub"));
+  assert.equal(c.out["public-key-file"], join(tmp, "ohanalabs-ai-ci-images.pub"));
   assert.match(readFileSync(c.out["public-key-file"], "utf8"), /BEGIN PUBLIC KEY/);
 });
 
@@ -71,7 +71,7 @@ test("negative: a refused login passes; an accepted one fails the self-test", as
 test("policy: the signer refuses tlog: public for a simulated private repo with no Vault call and no OIDC request", async () => {
   const c = fakeCore();
   let calls = 0;
-  await withEnv({ STEP: "policy", VAULT_URL: "http://127.0.0.1:8200", VAULT_ROLE: "selftest-ok", TRANSIT_KEY: "selftest-images", OWNER: "ohanalabs-ai" }, () =>
+  await withEnv({ STEP: "policy", VAULT_URL: "http://127.0.0.1:8200", VAULT_ROLE: "selftest-ok", TRANSIT_KEY: "ohanalabs-ai-ci-images", OWNER: "ohanalabs-ai" }, () =>
     run({ core: c.core, exec: { getExecOutput: async () => ({ exitCode: 0, stdout: "", stderr: "" }) }, context: {} }, async () => { calls++; return { status: 500, json: null }; }));
   assert.equal(calls, 0);
   assert.equal(c.oidc(), 0);

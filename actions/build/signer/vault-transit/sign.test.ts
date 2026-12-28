@@ -277,15 +277,15 @@ test("cosign, tlog public (public repo): default Rekor (no --rekor-url, no --tlo
   const v = fakeVault();
   const c = fakeCore();
   const x = fakeExec({ stderr: { sign: "tlog entry created with index: 99\n" } });
-  await withEnv({ MODE: "cosign", SUBJECT: `oci://${IMAGE}`, SUBJECT_NAME: "vote", TLOG: "public", ATTEST_PREDICATES: `slsaprovenance1=${PRED}` }, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+  await withEnv({ MODE: "cosign", SUBJECT: `oci://${IMAGE}`, SUBJECT_NAME: "vote", TLOG: "public", ATTEST_PREDICATES: `spdxjson=${PRED}` }, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
   assert.equal(c.failed(), "");
   const pub = join(TMP, "vault-transit-signer", "verify.pub");
   assert.deepEqual(x.calls.map((cl) => cl.args), [
     ["version", "--json"],
     ["sign", "--yes", "--use-signing-config=false", "--new-bundle-format=false", "--key", "hashivault://planeodev-ci-images", IMAGE],
-    ["attest", "--yes", "--use-signing-config=false", "--new-bundle-format=false", "--key", "hashivault://planeodev-ci-images", "--type", "slsaprovenance1", "--predicate", PRED, IMAGE],
+    ["attest", "--yes", "--use-signing-config=false", "--new-bundle-format=false", "--key", "hashivault://planeodev-ci-images", "--type", "spdxjson", "--predicate", PRED, IMAGE],
     ["verify", "--key", pub, "--new-bundle-format=false", IMAGE],
-    ["verify-attestation", "--key", pub, "--new-bundle-format=false", "--type", "slsaprovenance1", IMAGE],
+    ["verify-attestation", "--key", pub, "--new-bundle-format=false", "--type", "spdxjson", IMAGE],
   ]);
   assert.equal(x.calls[1].env.VAULT_TOKEN, "hvs.CLIENT_TOKEN");
   assert.equal(x.calls[2].env.VAULT_TOKEN, "hvs.CLIENT_TOKEN");
@@ -355,7 +355,7 @@ test("a private CA reaches cosign as a VAULT_CACERT file in the child env", asyn
 });
 
 test("parseInputs: modes, digest-pinned images, blob path, predicates only for cosign, key name", () => {
-  const base = { TRANSIT_KEY: "k", OWNER: "planeodev" };
+  const base = { TRANSIT_KEY: "planeodev-ci-images", OWNER: "planeodev" };
   assert.throws(() => parseInputs({ ...base, MODE: "sbom" }), /mode must be/);
   assert.throws(() => parseInputs({ ...base, MODE: "cosign", SUBJECT: "ghcr.io/o/i:1.0" }), /pinned by digest/);
   assert.throws(() => parseInputs({ ...base, MODE: "cosign", SUBJECT: `ghcr.io/o/i@${D} --x` }), /pinned by digest/);
@@ -366,8 +366,8 @@ test("parseInputs: modes, digest-pinned images, blob path, predicates only for c
   assert.throws(() => parseInputs({ MODE: "blob", SUBJECT: "f", TRANSIT_KEY: "../k", OWNER: "planeodev" }), /invalid transit-key/);
   assert.equal(parseInputs({ ...base, MODE: "cosign", SUBJECT: `oci://${IMAGE}` }).subject, IMAGE);
   assert.equal(parseInputs({ ...base, MODE: "blob", SUBJECT: "f" }).tlog, "none");
-  assert.deepEqual(parsePredicates("slsaprovenance1=a.json, spdxjson=b.json\nhttps://example.com/p/v1=c.json"), [
-    { type: "slsaprovenance1", file: "a.json" }, { type: "spdxjson", file: "b.json" }, { type: "https://example.com/p/v1", file: "c.json" }]);
+  assert.deepEqual(parsePredicates("cyclonedx=a.json, spdxjson=b.json\nhttps://example.com/p/v1=c.json"), [
+    { type: "cyclonedx", file: "a.json" }, { type: "spdxjson", file: "b.json" }, { type: "https://example.com/p/v1", file: "c.json" }]);
   assert.throws(() => parsePredicates("nofile"), /<type>=<file>/);
 });
 
@@ -403,8 +403,8 @@ test("helpers: cosignEnv strips tokens unless asked, argv builders, tlogIndex", 
   for (const k of ["COSIGN_PASSWORD", "INPUT_GITHUB-TOKEN", "ACTIONS_RUNTIME_TOKEN", "GITHUB_TOKEN"]) assert.equal(cosignEnvAllowed(k), false, k);
   const w = cosignEnv({ PATH: "/bin" }, { url: "https://v", token: "tok", namespace: "ns" }, "transit-x", "/ca.pem");
   assert.deepEqual(w, { PATH: "/bin", VAULT_ADDR: "https://v", VAULT_TOKEN: "tok", TRANSIT_SECRET_ENGINE_PATH: "transit-x", VAULT_NAMESPACE: "ns", VAULT_CACERT: "/ca.pem" });
-  const i = parseInputs({ MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "k", TLOG: "none", OWNER: "planeodev" });
-  assert.deepEqual(signArgs(i, 2, ""), [["sign", "--yes", "--tlog-upload=false", "--key", "hashivault://k", IMAGE]]);
+  const i = parseInputs({ MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "planeodev-ci-images", TLOG: "none", OWNER: "planeodev" });
+  assert.deepEqual(signArgs(i, 2, ""), [["sign", "--yes", "--tlog-upload=false", "--key", "hashivault://planeodev-ci-images", IMAGE]]);
   assert.deepEqual(verifyArgs(i, 2, "/p.pub", ""), [["verify", "--key", "/p.pub", "--insecure-ignore-tlog=true", IMAGE]]);
   assert.equal(tlogIndex("tlog entry created with index: 12"), "12");
   assert.equal(tlogIndex("nothing"), "");
@@ -513,4 +513,47 @@ test("manual: provenance github — gh gets GH_TOKEN in its own env only, tries 
   assert.equal(sb.env.GH_TOKEN, undefined, "the GitHub token never reaches cosign");
   assert.ok(sb.args.includes("hashivault://planeodev-manual-sign"));
   assert.ok(calls.indexOf(gh[1]) < calls.indexOf(sb));
+});
+
+// ── I1: key confusion — provenance types refused in attest-predicates; a per-mode key allow-list
+test("attest-predicates: every provenance predicate type is refused (provenance comes only from docker/attest)", async () => {
+  for (const t of ["slsaprovenance", "slsaprovenance02", "slsaprovenance1", "SLSAProvenance1", "https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1", "http://slsa.dev/provenance/v1"]) {
+    assert.throws(() => parsePredicates(`${t}=p.json`), /is provenance: provenance comes only from actions\/docker\/attest/, t);
+    const v = fakeVault();
+    const c = fakeCore();
+    const x = fakeExec();
+    await withEnv({ MODE: "cosign", SUBJECT: IMAGE, ATTEST_PREDICATES: `spdxjson=${PRED},${t}=${PRED}` }, () => run({ core: c.core, exec: x.exec }, { http: v.http }));
+    assert.match(c.failed(), /is provenance/, t);
+    assert.equal(v.calls.length, 0, `${t}: refused before any Vault call`);
+    assert.equal(x.calls.length, 0);
+  }
+  for (const t of ["spdxjson", "cyclonedx", "vuln", "https://slsa.dev/verification_summary/v1", "https://example.com/slsa.dev/provenance/v1"])
+    assert.equal(parsePredicates(`${t}=p.json`).length, 1, t);
+});
+
+test("key allow-list: CI modes take <owner>-ci-images | <owner>-mirror-images only; mode manual <owner>-manual-sign only", async () => {
+  const ok: Record<string, string>[] = [
+    { MODE: "digest", SUBJECT: D, SUBJECT_NAME: "x", TRANSIT_KEY: "planeodev-ci-images" },
+    { MODE: "blob", SUBJECT: "f", TRANSIT_KEY: "planeodev-mirror-images" },
+    { MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "" }, // default → <owner>-ci-images
+    { MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "PlaneoDev-ci-images".toLowerCase(), OWNER: "PlaneoDev" },
+    { MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "planeodev-manual-sign", VAULT_TRANSIT_SIGN_REUSABLE: "manual", MANUAL_PROVENANCE: "cosign" },
+  ];
+  for (const vars of ok) assert.doesNotThrow(() => parseInputs({ OWNER: "planeodev", ...vars }), JSON.stringify(vars));
+  assert.equal(parseInputs({ OWNER: "planeodev", MODE: "cosign", SUBJECT: IMAGE }).transitKey, "planeodev-ci-images");
+  const refused: [Record<string, string>, RegExp][] = [
+    [{ MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "other-ci-images" }, /is not allowed/],
+    [{ MODE: "digest", SUBJECT: D, SUBJECT_NAME: "x", TRANSIT_KEY: "planeodev-release" }, /is not allowed/],
+    [{ MODE: "blob", SUBJECT: "f", TRANSIT_KEY: "planeodev-ci-images-2" }, /is not allowed/],
+    [{ MODE: "blob", SUBJECT: "f", TRANSIT_KEY: "planeodev-manual-sign" }, /is a manual-sign key/],
+    [{ MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "planeodev-mirror-images", VAULT_TRANSIT_SIGN_REUSABLE: "manual", MANUAL_PROVENANCE: "cosign" }, /signs with planeodev-manual-sign only/],
+    [{ MODE: "cosign", SUBJECT: IMAGE, TRANSIT_KEY: "other-manual-sign", VAULT_TRANSIT_SIGN_REUSABLE: "manual", MANUAL_PROVENANCE: "cosign" }, /signs with planeodev-manual-sign only/],
+  ];
+  for (const [vars, re] of refused) assert.throws(() => parseInputs({ OWNER: "planeodev", ...vars }), re, JSON.stringify(vars));
+  // and in a run: refused before any Vault call
+  const v = fakeVault();
+  const c = fakeCore();
+  await withEnv({ MODE: "digest", SUBJECT: D, SUBJECT_NAME: "x", TRANSIT_KEY: "planeodev-release" }, () => run({ core: c.core, exec: fakeExec().exec }, { http: v.http }));
+  assert.match(c.failed(), /is not allowed/);
+  assert.equal(v.calls.length, 0);
 });

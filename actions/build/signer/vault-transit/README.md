@@ -22,7 +22,7 @@ steps:
       vault-jwt-audience: https://vault.platform.planeo.dev/planeodev
       tlog: public                                     # public repositories only
       public-key: .github/keys/planeodev-ci-images.pub # pinned, committed in git
-      attest-predicates: slsaprovenance1=${{ runner.temp }}/provenance.json
+      attest-predicates: spdxjson=${{ runner.temp }}/sbom.spdx.json  # never provenance (refused)
 ```
 
 | Mode | Subject | What happens | Verify |
@@ -33,7 +33,7 @@ steps:
 
 Inputs: `mode`, `subject`, `subject-name`, `vault-url`, `vault-auth-path` (default `github-jwt`), `vault-role`,
 `vault-jwt-audience`, `vault-ca-cert` (raw or base64 PEM), `transit-path` (default `transit`), `transit-key`
-(default `<owner>-ci-images`), `tlog` (`none` | `public` | `private`, default `none`), `rekor-url`, `public-key`
+(default `<owner>-ci-images`; the allow-list is below), `tlog` (`none` | `public` | `private`, default `none`), `rekor-url`, `public-key`
 (file path or https URL), `attest-predicates`, `signing-refs` (default `main,develop`).
 Outputs: `signature`, `key-version`, `public-key-b64`, `verified`, `tlog-index`, `bundle-path`, `statement-b64`.
 
@@ -44,8 +44,8 @@ Outputs: `signature`, `key-version`, `public-key-b64`, `verified`, `tlog-index`,
 
 - **🧭 plan** (`plan.ts`) decides before anything else runs.
   - On `pull_request` or `pull_request_target` it does **not** sign and does not fail; it writes a summary.
-  - CI modes (`cosign`, `blob`, `digest`) use `<owner>-ci-images` unless `transit-key` says otherwise.
-    A `*-manual-sign` key is refused there.
+  - CI modes (`cosign`, `blob`, `digest`) use `<owner>-ci-images`, or `<owner>-mirror-images` when
+    `transit-key` says so. Any other key, a `*-manual-sign` key included, is refused.
   - `mode: manual` needs `workflow_dispatch` and always signs with `<owner>-manual-sign`.
 - **🔏 sign**: an optional tailnet join, the registry login (cosign), the subject artifact (blob), then this
   action (in mode manual it runs the provenance check first, in the same Vault login), then the bundle uploaded
@@ -100,7 +100,24 @@ path "transit/keys/<owner>-ci-images"     { capabilities = ["read"] }  # the pro
 Pending in planeo-infra: the `read` grant on `transit/keys/<owner>-ci-images` for this role. Without it the
 provenance check fails closed (HTTP 403 on the key read) and nothing is signed.
 
-**`gha-<owner>-image-signer`** (CI modes): see the key allow-list under Policy.
+**`gha-<owner>-image-signer`** (CI modes). Today it is bound only to the org, the refs and the event. A later
+planeo-infra change should also bind it to the reusables that may sign with the CI key, so that a caller's own
+inline step cannot use the role:
+
+```hcl
+bound_claims_type = "glob"
+bound_claims = {
+  repository_owner = "<owner>"
+  ref              = ["refs/heads/main", "refs/heads/develop"]
+  event_name       = ["push", "workflow_dispatch"]
+  job_workflow_ref = [
+    "ohanalabs-ai/github-platform/.github/workflows/vault-transit-sign.yaml@refs/heads/main",
+    "ohanalabs-ai/github-platform/.github/workflows/docker-image-attest.yaml@refs/heads/main",
+  ]
+}
+```
+
+A list value matches any of its entries. Check it against the planeo-infra role definitions before applying it.
 
 
 **Self-test:** [`.github/workflows/vault-selftest.yaml`](../../../../.github/workflows/vault-selftest.yaml) runs
@@ -130,6 +147,16 @@ key is loaded. It refuses, and fails the step, in these cases:
 - `tlog` is `public` or `private` and `cosign version --json` gives no usable version: the flag set depends on
   it, so the signer refuses before the Vault login.
 - `tlog` is anything other than `none` in `mode: digest`.
+
+Also before any Vault call (`parseInputs`), it refuses on **key confusion**:
+
+- A key outside the per-mode allow-list (`decideKey`). CI modes (`cosign`, `blob`, `digest`) accept
+  `<owner>-ci-images` or `<owner>-mirror-images` only. Mode manual accepts `<owner>-manual-sign` only. Anything
+  else is refused, so a caller cannot point the signer at another key its role happens to reach.
+- A provenance predicate type in `attest-predicates` (`predicateTypeProblem`): `slsaprovenance`,
+  `slsaprovenance02`, `slsaprovenance1`, or an `https://slsa.dev/provenance/…` URI. Provenance comes only from
+  [`docker/attest`](../../../docker/attest/), the builder's own record. Otherwise any caller with the role could
+  attest a provenance it wrote itself with the CI key, and admission would read it as "built by CI".
 
 After reading `transit/keys/<key>`, and before anything is signed, the signer also refuses:
 

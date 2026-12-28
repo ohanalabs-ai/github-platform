@@ -32,7 +32,7 @@ import { tmpdir } from "node:os";
 import { decodeCa, loginFromEnv, type Http, type Vault } from "../../../secrets/vault/lib/client.ts";
 import { statement, validateSubject, verifyStatement, type Signer } from "../../../secrets/vault/lib/sign-digest.ts";
 import { loadPublicKey, sameKey } from "./keys.ts";
-import { ciKey, cosignMajor, cosignVersionProblem, decide, decideManualKey, MANUAL_GUARD_ENV, MANUAL_PROVENANCE, signerWorkflows, signFlags, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
+import { ciKey, cosignMajor, cosignVersionProblem, decide, decideKey, MANUAL_GUARD_ENV, predicateTypeProblem, MANUAL_PROVENANCE, signerWorkflows, signFlags, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
 import { verifyProvenance } from "./provenance.ts";
 
 // Minimal shapes of what actions/github-script injects (type-only, erased at load time).
@@ -79,13 +79,15 @@ export interface Inputs {
 const IMAGE_REF = /^[A-Za-z0-9][A-Za-z0-9._\-/:]*@sha256:[0-9a-f]{64}$/;
 const KEY = /^[A-Za-z0-9._-]+$/;
 
-/** `slsaprovenance1=<file>,spdxjson=<file>` (comma or newline) → predicates. */
+/** `spdxjson=<file>,cyclonedx=<file>` (comma or newline) → predicates; a provenance type is refused. */
 export function parsePredicates(s: string): Predicate[] {
   return (s || "").split(/[\n,]/).map((x) => x.trim()).filter(Boolean).map((e) => {
     const i = e.indexOf("=");
     const type = i > 0 ? e.slice(0, i).trim() : "";
     const file = i > 0 ? e.slice(i + 1).trim() : "";
     if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(type) || !file) throw new Error(`attest-predicates entry ${JSON.stringify(e)} must be <type>=<file>`);
+    const pp = predicateTypeProblem(type);
+    if (pp) throw new Error(`refused: ${pp}`);
     return { type, file };
   });
 }
@@ -109,7 +111,7 @@ export function parseInputs(env: NodeJS.ProcessEnv): Inputs {
   const predicates = parsePredicates(env.ATTEST_PREDICATES || "");
   if (predicates.length && mode !== "cosign") throw new Error("attest-predicates is only for mode cosign");
   const manual = (env[MANUAL_GUARD_ENV] || "").trim() === "manual";
-  const mk = decideManualKey({ owner, key: transitKey, manual });
+  const mk = decideKey({ owner, key: transitKey, manual });
   if (!mk.ok) throw new Error(`refused: ${mk.reason}`);
   let manualProvenance = "";
   let manualWorkflows: string[] = [];

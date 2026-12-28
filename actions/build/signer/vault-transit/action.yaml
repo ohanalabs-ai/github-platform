@@ -63,7 +63,7 @@ inputs:
     required: false
     default: ""
   attest-predicates:
-    description: "mode cosign: `<type>=<file>` entries (comma/newline), e.g. slsaprovenance1=prov.json,spdxjson=sbom.json"
+    description: "mode cosign: `<type>=<file>` entries (comma/newline), e.g. spdxjson=sbom.json. Provenance types (slsaprovenance*, https://slsa.dev/provenance/*) are refused: provenance comes only from actions/docker/attest"
     required: false
     default: ""
   signing-refs:

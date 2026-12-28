@@ -3,9 +3,9 @@
 // Vault login or registry login.
 //
 //   pull_request / pull_request_target  → sign=false, a summary, NOT a failure (the push build of the merge signs)
-//   mode cosign | blob | digest         → the CI key (<owner>-ci-images unless transit-key says otherwise); a
-//                                         `*-manual-sign` key is refused here (Review Focus 1: the manual key is
-//                                         reached only through mode manual, after the provenance check)
+//   mode cosign | blob | digest         → <owner>-ci-images (default) or <owner>-mirror-images — an allow-list
+//                                         (policy.ts decideKey); a `*-manual-sign` or any other key is refused
+//                                         (Review Focus 1: the manual key only through mode manual)
 //   mode manual                         → workflow_dispatch only; signs as manual-sign-as (cosign | blob) with
 //                                         <owner>-manual-sign ONLY, after the provenance check (provenance.ts,
 //                                         run by the signer in the same Vault login); signer-workflows ⊆ builders
@@ -13,7 +13,7 @@
 // env: EVENT_NAME, MODE, OWNER, TRANSIT_KEY, MANUAL_SIGN_AS, PROVENANCE, SIGNER_WORKFLOWS, SUBJECT
 // outputs: sign (true|false), reason, signer-mode, transit-key, manual (true|false)
 
-import { signerWorkflows } from "./policy.ts";
+import { ciKey, decideKey, signerWorkflows } from "./policy.ts";
 
 export interface PlanInput {
   event: string;
@@ -49,8 +49,9 @@ export function planSign(i: PlanInput): Plan {
     if (key && key !== manualKey) throw new Error(`mode manual signs with ${manualKey} only (got transit-key ${key})`);
     plan = { sign: true, reason: "", signerMode: as, transitKey: manualKey, manual: true };
   } else if (mode === "cosign" || mode === "blob" || mode === "digest") {
-    const k = key || `${owner}-ci-images`;
-    if (/-manual-sign$/.test(k)) throw new Error(`${k} is the manual-sign key: it is reachable only through mode manual, after the provenance check`);
+    const k = key || ciKey(owner);
+    const kd = decideKey({ owner, key: k, manual: false });
+    if (!kd.ok) throw new Error(kd.reason);
     plan = { sign: true, reason: "", signerMode: mode, transitKey: k, manual: false };
   } else throw new Error(`mode must be cosign | blob | digest | manual (got ${JSON.stringify(mode)})`);
 

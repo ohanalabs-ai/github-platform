@@ -6,23 +6,29 @@
 //   STEP=setup     auth/github-selftest (jwt → GitHub's issuer)
 //                  role selftest-ok     bound to THIS repository_id + repository_owner_id + event_name, aud SELFTEST_AUD
 //                  role selftest-other  bound to repository_id 1 (the confused-deputy negative)
-//                  transit key selftest-images  ecdsa-p256, exportable=false, allow_plaintext_backup=false
+//                  transit key <owner>-ci-images  ecdsa-p256, exportable=false, allow_plaintext_backup=false (the
+//                    name the signer's key allow-list accepts; the dev Vault is throwaway, no real key is touched)
 //                  kv-v2 at selftest/, policy selftest = sign + read that key, rw selftest/data/rotate/*
-//                  → writes the key's public PEM to $RUNNER_TEMP/selftest-images.pub (output public-key-file:
+//                  → writes the key's public PEM to $RUNNER_TEMP/<owner>-ci-images.pub (output public-key-file:
 //                    the "pinned" key the signer steps verify with)
 //   STEP=negative  selftest-other must refuse this job's token
 //   STEP=policy    the signer refuses tlog: public for a (simulated) private repository BEFORE any Vault call
 //
-// env: VAULT_URL, VAULT_ROOT_TOKEN (setup), SELFTEST_AUD, STEP, RUNNER_TEMP
+// env: VAULT_URL, VAULT_ROOT_TOKEN (setup), SELFTEST_AUD, STEP, RUNNER_TEMP, OWNER (github.repository_owner)
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Vault, VaultError, type Http } from "./client.ts";
 
-export const KEY = "selftest-images";
+/** The dev Vault's transit key: `<owner>-ci-images`, a name the signer's per-mode key allow-list accepts. */
+export const selftestKey = (owner: string): string => {
+  const o = (owner || "").trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(o)) throw new Error(`invalid OWNER ${JSON.stringify(owner)}`);
+  return `${o}-ci-images`;
+};
 export const AUTH = "github-selftest";
 
-export function selftestPolicy(): string {
+export function selftestPolicy(KEY: string): string {
   return [
     `path "transit/sign/${KEY}" { capabilities = ["update"] }`,
     `path "transit/sign/${KEY}/*" { capabilities = ["update"] }`,
@@ -124,12 +130,13 @@ export default async function run({ core, exec, context }: { core: any; exec?: a
     return;
   }
 
+  const KEY = selftestKey(env.OWNER || context?.payload?.repository?.owner?.login || "");
   await root(http, "POST", `sys/auth/${AUTH}`, { type: "jwt" });
   await root(http, "POST", `auth/${AUTH}/config`, { oidc_discovery_url: "https://token.actions.githubusercontent.com", bound_issuer: "https://token.actions.githubusercontent.com" });
   await root(http, "POST", "sys/mounts/transit", { type: "transit" });
   await root(http, "POST", `transit/keys/${KEY}`, { type: "ecdsa-p256", exportable: false, allow_plaintext_backup: false });
   await root(http, "POST", "sys/mounts/selftest", { type: "kv", options: { version: "2" } });
-  await root(http, "POST", "sys/policies/acl/selftest", { policy: selftestPolicy() });
+  await root(http, "POST", "sys/policies/acl/selftest", { policy: selftestPolicy(KEY) });
   const claims = boundClaims(context.payload);
   await root(http, "POST", `auth/${AUTH}/role/selftest-ok`, roleBody(aud, claims));
   await root(http, "POST", `auth/${AUTH}/role/selftest-other`, roleBody(aud, { ...claims, repository_id: "1" }));

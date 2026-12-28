@@ -210,10 +210,27 @@ export const ciKey = (owner: string) => `${owner.toLowerCase()}-ci-images`;
 export const mirrorKey = (owner: string) => `${owner.toLowerCase()}-mirror-images`;
 export const manualKey = (owner: string) => `${owner.toLowerCase()}-manual-sign`;
 
-/** The manual-sign key only behind the guard; the guard only with the manual-sign key. */
-export function decideManualKey(i: { owner: string; key: string; manual: boolean }): Decision {
-  const isManualKey = /-manual-sign$/.test(i.key);
-  if (isManualKey && !i.manual) return no(`${i.key} is a manual-sign key: only vault-transit-sign.yaml mode manual signs with it, after the provenance check`);
-  if (i.manual && i.key !== manualKey(i.owner)) return no(`mode manual signs with ${manualKey(i.owner)} only (got ${i.key})`);
-  return { ok: true };
+/**
+ * The key allow-list per mode (replaces a denylist): CI modes (cosign | blob | digest) sign with
+ * <owner>-ci-images or <owner>-mirror-images; mode manual (the guard set) with <owner>-manual-sign only.
+ * Any other key is refused, so a caller cannot point the signer at a key its role happens to reach.
+ */
+export function decideKey(i: { owner: string; key: string; manual: boolean }): Decision {
+  const owner = i.owner.toLowerCase();
+  if (i.manual) return i.key === manualKey(owner) ? { ok: true } : no(`mode manual signs with ${manualKey(owner)} only (got ${i.key})`);
+  if (/-manual-sign$/.test(i.key)) return no(`${i.key} is a manual-sign key: only vault-transit-sign.yaml mode manual signs with it, after the provenance check`);
+  if (i.key === ciKey(owner) || i.key === mirrorKey(owner)) return { ok: true };
+  return no(`transit-key ${i.key} is not allowed: CI modes sign with ${ciKey(owner)} or ${mirrorKey(owner)} only`);
+}
+
+/**
+ * attest-predicates must never carry provenance: provenance is made ONLY by actions/docker/attest (the builder's
+ * own record of the build). A signer that also attested a caller-supplied provenance with the CI key would let
+ * any caller with the role forge "built by CI" (key confusion).
+ */
+export function predicateTypeProblem(type: string): string {
+  const t = (type || "").trim();
+  if (/^slsaprovenance/i.test(t) || /^https?:\/\/slsa\.dev\/provenance(\/|$)/i.test(t))
+    return `predicate type ${t} is provenance: provenance comes only from actions/docker/attest, never from attest-predicates`;
+  return "";
 }

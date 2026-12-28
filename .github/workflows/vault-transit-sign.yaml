@@ -1,7 +1,7 @@
 # 🔏 vault-transit-sign — the reusable around actions/build/signer/vault-transit (plan Task 1.4, INTEGRATE-268).
 #
 #   🧭 plan     plan.ts: pull_request / pull_request_target → NOT signed, a summary, no failure; the key for the
-#               mode (CI modes: <owner>-ci-images; a *-manual-sign key is refused outside mode manual)
+#               mode, an allow-list (CI modes: <owner>-ci-images | <owner>-mirror-images; manual: <owner>-manual-sign)
 #   🔏 sign     [tailnet join] → [registry login] → [artifact download] → the signer (own GitHub OIDC → Vault
 #               login, policy before any Vault call; mode manual: in the SAME login, the subject must carry OUR
 #               builder's provenance — verified with the CI key's public half read from Vault
@@ -89,7 +89,7 @@ on:
         type: string
         default: transit
       transit-key:
-        description: "CI modes: default <owner>-ci-images (a *-manual-sign key is refused). mode manual: always <owner>-manual-sign."
+        description: "CI modes: <owner>-ci-images (default) | <owner>-mirror-images — any other key is refused. mode manual: always <owner>-manual-sign."
         type: string
         default: ""
       tlog:
@@ -104,7 +104,7 @@ on:
         type: string
         default: ""
       attest-predicates:
-        description: "cosign: `<type>=<path>` entries (paths in this repository's checkout or `artifact-name`'s download under $RUNNER_TEMP/subject)"
+        description: "cosign: `<type>=<path>` entries (paths in this repository's checkout or `artifact-name`'s download under $RUNNER_TEMP/subject); provenance types are refused (provenance comes only from actions/docker/attest)"
         type: string
         default: ""
       signing-refs:

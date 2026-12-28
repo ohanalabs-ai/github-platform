@@ -1,7 +1,7 @@
 // node --test actions/build/signer/vault-transit/policy.test.ts — pure, no I/O.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BUILDER_WORKFLOWS, cosignMajor, decideManualKey, signerWorkflows, cosignVersionProblem, decide, isPublicSigstoreHost, parseRefs, refMatches, rekorUrlProblem, signFlags, tlogLink, verifyFlags, type DecideInput } from "./policy.ts";
+import { BUILDER_WORKFLOWS, cosignMajor, decideKey, predicateTypeProblem, signerWorkflows, cosignVersionProblem, decide, isPublicSigstoreHost, parseRefs, refMatches, rekorUrlProblem, signFlags, tlogLink, verifyFlags, type DecideInput } from "./policy.ts";
 
 const OK: DecideInput = { event: "push", ref: "refs/heads/main", repoVisibility: "public", tlog: "none", signingRefs: "main,develop", mode: "cosign" };
 const reason = (i: DecideInput) => { const d = decide(i); return d.ok ? "" : d.reason; };
@@ -131,10 +131,16 @@ test("signerWorkflows: empty → all three builders; a subset is kept; anything 
     assert.throws(() => signerWorkflows(bad), /can only be narrowed/, bad);
 });
 
-test("decideManualKey: the manual-sign key only behind the guard, the guard only with <owner>-manual-sign", () => {
-  assert.equal(decideManualKey({ owner: "planeodev", key: "planeodev-ci-images", manual: false }).ok, true);
-  assert.equal(decideManualKey({ owner: "planeodev", key: "planeodev-manual-sign", manual: true }).ok, true);
-  assert.equal(decideManualKey({ owner: "planeodev", key: "planeodev-manual-sign", manual: false }).ok, false);
-  assert.equal(decideManualKey({ owner: "planeodev", key: "other-manual-sign", manual: true }).ok, false);
-  assert.equal(decideManualKey({ owner: "planeodev", key: "planeodev-ci-images", manual: true }).ok, false);
+test("decideKey: per-mode allow-list; predicateTypeProblem: provenance types", () => {
+  const k = (key: string, manual = false) => decideKey({ owner: "PlaneoDev", key, manual }).ok;
+  assert.equal(k("planeodev-ci-images"), true);
+  assert.equal(k("planeodev-mirror-images"), true);
+  assert.equal(k("planeodev-manual-sign"), false);
+  assert.equal(k("other-ci-images"), false);
+  assert.equal(k("planeodev-anything"), false);
+  assert.equal(k("planeodev-manual-sign", true), true);
+  assert.equal(k("planeodev-ci-images", true), false);
+  assert.equal(k("other-manual-sign", true), false);
+  for (const t of ["slsaprovenance", "slsaprovenance02", "slsaprovenance1", "https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1"]) assert.notEqual(predicateTypeProblem(t), "", t);
+  for (const t of ["spdxjson", "cyclonedx", "https://spdx.dev/Document"]) assert.equal(predicateTypeProblem(t), "", t);
 });

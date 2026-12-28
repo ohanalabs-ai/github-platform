@@ -27,7 +27,9 @@ test("plan: pull_request / pull_request_target skip (sign=false), they do not fa
 });
 
 test("Review Focus 1 — the manual-sign key is reachable only through mode manual, and mode manual only uses it", () => {
-  assert.throws(() => planSign({ ...P, transitKey: "planeodev-manual-sign" }), /reachable only through mode manual/);
+  assert.throws(() => planSign({ ...P, transitKey: "planeodev-manual-sign" }), /only vault-transit-sign.yaml mode manual/);
+  assert.throws(() => planSign({ ...P, transitKey: "planeodev-release" }), /is not allowed/);
+  assert.throws(() => planSign({ ...P, transitKey: "other-ci-images" }), /is not allowed/);
   assert.throws(() => planSign({ ...P, mode: "digest", transitKey: "other-manual-sign" }), /manual-sign key/);
   const m = planSign({ ...P, event: "workflow_dispatch", mode: "manual", provenance: "cosign" });
   assert.deepEqual(m, { sign: true, reason: "workflow_dispatch: manual sign (cosign) after the provenance check", signerMode: "cosign", transitKey: "planeodev-manual-sign", manual: true });

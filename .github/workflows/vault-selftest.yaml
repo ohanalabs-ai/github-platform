@@ -4,8 +4,9 @@
 # No Planeo infrastructure is touched: nothing reaches a production Vault, a registry or a transparency log.
 #
 #   🧰 setup     auth/github-selftest (jwt → GitHub's issuer); role selftest-ok bound to THIS repository_id +
-#                owner id + a per-run audience; ecdsa-p256 transit key selftest-images (non-exportable); kv-v2
-#                selftest/; the key's public PEM written to a file = the "pinned" key of the signer steps
+#                owner id + a per-run audience; ecdsa-p256 transit key <owner>-ci-images (non-exportable — the
+#                name the signer's key allow-list accepts; this dev Vault is throwaway); kv-v2 selftest/; the
+#                key's public PEM written to a file = the "pinned" key of the signer steps
 #   🔏 digest    the signer (sign.ts), mode digest, tlog none → Transit sign → verify with the pinned key
 #   🔏 blob      the signer, mode blob, tlog none → cosign sign-blob hashivault:// → verify-blob, pinned key
 #   🔏 action    on push to main only: the signer COMPOSITE (its own event gate passes there), mode digest
@@ -103,7 +104,6 @@ jobs:
           VAULT_ROLE: selftest-ok
           VAULT_AUDIENCE: ${{ env.SELFTEST_AUD }}
           TRANSIT_PATH: transit
-          TRANSIT_KEY: selftest-images
           TLOG: none
           PUBLIC_KEY: ${{ steps.setup.outputs.public-key-file }}
           SIGNING_REFS: main
@@ -125,7 +125,6 @@ jobs:
           VAULT_ROLE: selftest-ok
           VAULT_AUDIENCE: ${{ env.SELFTEST_AUD }}
           TRANSIT_PATH: transit
-          TRANSIT_KEY: selftest-images
           TLOG: none
           PUBLIC_KEY: ${{ steps.setup.outputs.public-key-file }}
           SIGNING_REFS: main
@@ -153,7 +152,6 @@ jobs:
           vault-auth-path: github-selftest
           vault-role: selftest-ok
           vault-jwt-audience: ${{ env.SELFTEST_AUD }}
-          transit-key: selftest-images
           public-key: ${{ steps.setup.outputs.public-key-file }}
           signing-refs: main
 
@@ -230,7 +228,6 @@ jobs:
           STEP: policy
           VAULT_AUTH_PATH: github-selftest
           VAULT_ROLE: selftest-ok
-          TRANSIT_KEY: selftest-images
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/actions/secrets/vault/lib/selftest.ts`);
