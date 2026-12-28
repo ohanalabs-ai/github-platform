@@ -9,11 +9,27 @@ const defaultFetchText = async (url: string): Promise<string> => {
   return r.text();
 };
 
-/** The pinned public key (a file path or an https URL) → PEM, checked to be a public key. */
+/**
+ * An https URL is a trust anchor only when it cannot move: it must name a commit by its full 40-hex SHA as a
+ * path segment (e.g. https://raw.githubusercontent.com/<o>/<r>/<sha>/.github/keys/x.pub). A branch or tag URL
+ * is refused; prefer a path in the caller's checkout (committed in git).
+ */
+export function publicKeyUrlProblem(u: string): string {
+  let url: URL;
+  try { url = new URL(u); } catch { return "public-key URL is not a URL"; }
+  if (url.protocol !== "https:") return "public-key URL must be https://";
+  if (url.username || url.password || url.search || url.hash) return "public-key URL must not carry credentials, a query or a fragment";
+  if (!url.pathname.split("/").some((seg) => /^[0-9a-f]{40}$/.test(seg)))
+    return "public-key URL must be pinned to a commit (a 40-hex SHA path segment) — a branch or tag URL can change after review; or use a path in the checkout";
+  return "";
+}
+
+/** The pinned public key (a file path or a commit-pinned https URL) → PEM, checked to be a public key. */
 export async function loadPublicKey(ref: string, fetchText: (url: string) => Promise<string> = defaultFetchText): Promise<string> {
   let pem: string;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(ref)) {
-    if (!ref.startsWith("https://")) throw new Error("public-key URL must be https://");
+    const p = publicKeyUrlProblem(ref);
+    if (p) throw new Error(p);
     pem = await fetchText(ref);
   } else {
     if (!existsSync(ref)) throw new Error(`public-key file ${ref} does not exist`);

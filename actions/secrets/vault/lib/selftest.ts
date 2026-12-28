@@ -130,6 +130,8 @@ export default async function run({ core, exec, context }: { core: any; exec?: a
     return;
   }
 
+  // M2: the dev root token is predictable (selftest-<run_id>-<attempt>) and only for this throwaway Vault; mask it anyway
+  if (env.VAULT_ROOT_TOKEN) core.setSecret(env.VAULT_ROOT_TOKEN);
   const KEY = selftestKey(env.OWNER || context?.payload?.repository?.owner?.login || "");
   await root(http, "POST", `sys/auth/${AUTH}`, { type: "jwt" });
   await root(http, "POST", `auth/${AUTH}/config`, { oidc_discovery_url: "https://token.actions.githubusercontent.com", bound_issuer: "https://token.actions.githubusercontent.com" });

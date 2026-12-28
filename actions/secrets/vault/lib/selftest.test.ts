@@ -12,10 +12,11 @@ function fakeCore() {
   const logs: string[] = [];
   let failed = "";
   let oidc = 0;
+  const masked: string[] = [];
   return {
-    out, logs, failed: () => failed, oidc: () => oidc,
+    out, logs, masked, failed: () => failed, oidc: () => oidc,
     core: {
-      getIDToken: async () => { oidc++; return "JWT"; }, setSecret: () => {}, info: (m: string) => logs.push(m), warning: (m: string) => logs.push(m),
+      getIDToken: async () => { oidc++; return "JWT"; }, setSecret: (v: string) => { masked.push(v); }, info: (m: string) => logs.push(m), warning: (m: string) => logs.push(m),
       setOutput: (k: string, v: string) => { out[k] = v; }, setFailed: (m: string) => { failed = m; },
       summary: { addRaw: () => ({ write: async () => undefined }) },
     },
@@ -57,6 +58,7 @@ test("setup: mounts, key (non-exportable), roles, and the pinned public key file
   assert.equal(JSON.parse(calls.find((x) => x.url.endsWith("/role/selftest-other"))!.body!).bound_claims.repository_id, "1");
   assert.equal(c.out["public-key-file"], join(tmp, "ohanalabs-ai-ci-images.pub"));
   assert.match(readFileSync(c.out["public-key-file"], "utf8"), /BEGIN PUBLIC KEY/);
+  assert.deepEqual(c.masked, ["root"], "M2: the dev root token is masked");
 });
 
 test("negative: a refused login passes; an accepted one fails the self-test", async () => {

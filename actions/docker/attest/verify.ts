@@ -7,7 +7,7 @@
 //
 // env: SUBJECT, SIGNED (true|false from the build), SIGN_REASON, PUBLIC_KEY_B64, KEY_REF, ORG,
 //      SIGNER_WORKFLOW, SLSA_BUILD_LEVEL, TITLE, FAIL_ON_UNVERIFIED (default true),
-//      PINNED_PUBLIC_KEY (optional: the org's pinned PEM, a file path or an https URL — used INSTEAD of the
+//      PINNED_PUBLIC_KEY (optional: the org's pinned PEM, a file path or a commit-pinned https URL — used INSTEAD of the
 //      build job's exported key, so a signature from any other key fails), TLOG + REKOR_URL (as signed;
 //      default none), SBOM_ATTESTED (true → also verify-attestation --type spdxjson)
 // outputs: verified, attested_by, status, summary_markdown, verification_command, declared_slsa_build_level

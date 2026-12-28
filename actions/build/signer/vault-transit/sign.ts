@@ -16,7 +16,7 @@
 // `*-manual-sign` key without the guard is refused. The guard is defence in depth and spoofable; the real
 // control is the Vault role's job_workflow_ref binding (README "Vault roles this needs").
 //
-// Verification uses the PINNED public key (input public-key: a file path or an https URL) when given — a key
+// Verification uses the PINNED public key (input public-key: a file path or a commit-pinned https URL) when given — a key
 // that does not match the signing key fails the step — otherwise Vault's own public key, with a summary warning.
 // The Vault token reaches cosign ONLY through the child-process env of the sign/attest exec (never argv, never
 // exportVariable); the verify execs get no token at all.
@@ -193,14 +193,14 @@ export interface Report {
 export function summaryMarkdown(r: Report): string {
   const head = r.error ? "❌ failed" : r.verified ? "✅ signed + verified" : "❌ signed, NOT verified";
   const link = tlogLink(r.tlog as Tlog, r.tlogIndex, r.rekorUrl);
-  const esc = (s: string) => s.replace(/\|/g, "\\|");
+  const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/`/g, "'");
   const rows = [
     `| subject | \`${esc(r.subjectName || r.subject || "—")}\`${r.subjectName && r.subject && r.subjectName !== r.subject ? ` (\`${esc(r.subject)}\`)` : ""} |`,
     `| mode | \`${r.mode || "—"}\` |`,
     `| key | \`${r.transitPath}/keys/${r.key}\`${r.version ? ` v${r.version}` : ""} (Vault Transit; the private half never leaves Vault) |`,
     `| transparency log | ${r.tlog === "none" || !r.tlog ? "none" : `${r.tlog}${link ? ` — [entry ${r.tlogIndex}](${link})` : r.tlogIndex ? ` — entry ${r.tlogIndex}` : ""}`} |`,
     ...(r.bundle ? [`| bundle | \`${r.bundle}\` |`] : []),
-    ...(r.provenance ? [`| provenance (mode manual) | ${esc(r.provenance)} |`] : []),
+    ...(r.provenance ? [`| provenance (mode manual) | ${r.provenance.replace(/\|/g, "\\|")} |`] : []),
     `| verified | ${r.verified === null ? "—" : r.verified ? "✅ yes" : "❌ NO"} with ${r.pinned ? "the pinned public key" : "Vault's public key"} |`,
     `| Vault token | ${r.revoked === null ? "not issued" : r.revoked ? "revoked ✅" : "⚠️ NOT revoked (expires with its TTL)"} |`,
   ];

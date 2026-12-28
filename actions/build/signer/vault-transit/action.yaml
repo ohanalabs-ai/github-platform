@@ -59,7 +59,7 @@ inputs:
     required: false
     default: ""
   public-key:
-    description: "Pinned public key (PEM) to verify with: a file path or an https URL. Recommended; a mismatch fails the step"
+    description: "Pinned public key (PEM) to verify with: a file path, or an https URL pinned to a commit (a 40-hex SHA path segment; a branch/tag URL is refused). Recommended; a mismatch fails the step"
     required: false
     default: ""
   attest-predicates:

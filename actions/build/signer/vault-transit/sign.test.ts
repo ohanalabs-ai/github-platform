@@ -373,7 +373,10 @@ test("parseInputs: modes, digest-pinned images, blob path, predicates only for c
 
 test("loadPublicKey: a file or an https URL, must be a PEM public key; sameKey compares SPKI", async () => {
   assert.ok(sameKey(await loadPublicKey(pemFile("k.pem", A.pem)), A.pem));
-  assert.ok(sameKey(await loadPublicKey("https://example.com/k.pem", async () => A.pem), A.pem));
+  assert.ok(sameKey(await loadPublicKey("https://raw.githubusercontent.com/o/r/0123456789abcdef0123456789abcdef01234567/.github/keys/k.pub", async () => A.pem), A.pem));
+  // M7: a moving URL (branch / tag / no ref) is not a trust anchor
+  for (const u of ["https://example.com/k.pem", "https://raw.githubusercontent.com/o/r/main/.github/keys/k.pub", "https://raw.githubusercontent.com/o/r/v1.0.0/k.pub", "https://example.com/0123456789abcdef0123456789abcdef01234567/k.pem?x=1"])
+    await assert.rejects(loadPublicKey(u, async () => A.pem), /pinned to a commit|query/, u);
   await assert.rejects(loadPublicKey("http://example.com/k.pem", async () => A.pem), /https/);
   await assert.rejects(loadPublicKey(pemFile("bad.pem", "not a key")), /not a PEM public key/);
   await assert.rejects(loadPublicKey(join(TMP, "missing.pem")), /does not exist/);

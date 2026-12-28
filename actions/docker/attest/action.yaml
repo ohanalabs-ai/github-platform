@@ -76,7 +76,7 @@ inputs:
     required: false
     default: ""
   public-key:
-    description: "Optional pinned public key (PEM; a file path in the workspace or an https URL): a Vault key that is not it refuses before signing; the round trip verifies with it"
+    description: "Optional pinned public key (PEM; a file path in the workspace or an https URL pinned to a commit SHA): a Vault key that is not it refuses before signing; the round trip verifies with it"
     required: false
     default: ""
   sbom:

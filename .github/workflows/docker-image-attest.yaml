@@ -95,7 +95,7 @@ on:
         default: ""
       public-key:
         description: >-
-          Optional PINNED public key of the transit key (PEM): an https URL, or a path in the CALLER's repository
+          Optional PINNED public key of the transit key (PEM): an https URL pinned to a commit SHA, or a path in the CALLER's repository
           (checked out for it). The attest job refuses to sign when Vault's key is not it, and BOTH round trips
           (attest job and the 🛡️ verify job) verify with it instead of the key exported at sign time.
         type: string

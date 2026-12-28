@@ -10,7 +10,8 @@
 //                                         <owner>-manual-sign ONLY, after the provenance check (provenance.ts,
 //                                         run by the signer in the same Vault login); signer-workflows ⊆ builders
 //
-// env: EVENT_NAME, MODE, OWNER, TRANSIT_KEY, MANUAL_SIGN_AS, PROVENANCE, SIGNER_WORKFLOWS, SUBJECT
+// env: EVENT_NAME, MODE, OWNER, TRANSIT_KEY, MANUAL_SIGN_AS, PROVENANCE, SIGNER_WORKFLOWS, REGISTRY, SUBJECT
+// Also refused here: a registry outside REGISTRIES (cosign), a blob subject that escapes the artifact dir.
 // outputs: sign (true|false), reason, signer-mode, transit-key, manual (true|false)
 
 import { ciKey, decideKey, signerWorkflows } from "./policy.ts";
@@ -23,6 +24,21 @@ export interface PlanInput {
   manualSignAs: string; // cosign | blob
   provenance: string; // cosign | github (mode manual)
   signerWorkflows?: string; // mode manual: a subset of BUILDER_WORKFLOWS ("" = all)
+  registry?: string; // cosign signer modes: logged in to with GITHUB_TOKEN → an allow-list
+  subject?: string; // blob signer modes: a path INSIDE the downloaded artifact
+}
+
+/** The registries the reusable logs in to with the job's GITHUB_TOKEN (a typo or a hostile host would get it). */
+export const REGISTRIES = ["ghcr.io"];
+
+/** blob subject: relative to $RUNNER_TEMP/subject, no `..` segment, not absolute, not a flag. */
+export function blobSubjectProblem(subject: string): string {
+  const s = (subject || "").trim();
+  if (!s) return "subject (a path inside artifact-name) is required for a blob";
+  if (s.startsWith("/") || s.startsWith("\\") || /^[A-Za-z]:/.test(s)) return `subject ${JSON.stringify(s)} must be relative to the downloaded artifact, not absolute`;
+  if (s.split(/[\\/]/).includes("..")) return `subject ${JSON.stringify(s)} must not contain a '..' segment`;
+  if (s.startsWith("-")) return `subject ${JSON.stringify(s)} must not start with '-'`;
+  return "";
 }
 export interface Plan { sign: boolean; reason: string; signerMode: string; transitKey: string; manual: boolean }
 
@@ -55,6 +71,15 @@ export function planSign(i: PlanInput): Plan {
     plan = { sign: true, reason: "", signerMode: mode, transitKey: k, manual: false };
   } else throw new Error(`mode must be cosign | blob | digest | manual (got ${JSON.stringify(mode)})`);
 
+  if (plan.signerMode === "cosign") {
+    const reg = (i.registry ?? "ghcr.io").trim();
+    if (!REGISTRIES.includes(reg)) throw new Error(`registry ${JSON.stringify(reg)} is not allowed (${REGISTRIES.join(", ")}): the job's GITHUB_TOKEN is sent to it`);
+  }
+  if (plan.signerMode === "blob") {
+    const bp = blobSubjectProblem(i.subject ?? "");
+    if (bp) throw new Error(bp);
+  }
+
   const event = (i.event || "").trim();
   if (event === "pull_request" || event === "pull_request_target")
     return skip(`${event} runs never sign (untrusted code); the push build of the merge signs`, plan.signerMode, plan.transitKey, plan.manual);
@@ -70,7 +95,7 @@ export default async function run({ core }: Ctx): Promise<void> {
   let p: Plan | null = null;
   let error = "";
   try {
-    p = planSign({ event: env.EVENT_NAME || "", mode: env.MODE || "", owner: env.OWNER || "", transitKey: env.TRANSIT_KEY || "", manualSignAs: env.MANUAL_SIGN_AS || "", provenance: env.PROVENANCE || "", signerWorkflows: env.SIGNER_WORKFLOWS || "" });
+    p = planSign({ event: env.EVENT_NAME || "", mode: env.MODE || "", owner: env.OWNER || "", transitKey: env.TRANSIT_KEY || "", manualSignAs: env.MANUAL_SIGN_AS || "", provenance: env.PROVENANCE || "", signerWorkflows: env.SIGNER_WORKFLOWS || "", registry: env.REGISTRY ?? "ghcr.io", subject: env.SUBJECT || "" });
     core.setOutput("sign", String(p.sign));
     core.setOutput("reason", p.reason);
     core.setOutput("signer-mode", p.signerMode);
@@ -80,15 +105,16 @@ export default async function run({ core }: Ctx): Promise<void> {
     error = (e as Error).message;
     core.setOutput("sign", "false");
   }
-  const subject = (env.SUBJECT || "").replace(/\|/g, "\\|");
+  const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/`/g, "'");
+  const subject = esc(env.SUBJECT || "");
   const md = [
     `## 🧭 vault-transit-sign plan — ${error ? "❌ invalid" : p!.sign ? "✍️ will sign" : "⏭️ not signing"}`, "",
     "| | |", "|---|---|",
     `| subject | \`${subject || "—"}\` |`,
-    `| mode | \`${env.MODE || "—"}\`${p ? ` → signer \`${p.signerMode}\`` : ""} |`,
+    `| mode | \`${esc(env.MODE || "—")}\`${p ? ` → signer \`${p.signerMode}\`` : ""} |`,
     `| key | ${p ? `\`${p.transitKey}\`` : "—"} |`,
-    `| event | \`${env.EVENT_NAME || "—"}\` |`,
-    `| why | ${(error || p!.reason).replace(/\|/g, "\\|")} |`, "",
+    `| event | \`${esc(env.EVENT_NAME || "—")}\` |`,
+    `| why | ${esc(error || p!.reason)} |`, "",
   ].join("\n");
   await core.summary.addRaw(md, true).write();
   if (error) core.setFailed(error);

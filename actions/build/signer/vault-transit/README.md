@@ -34,7 +34,7 @@ steps:
 Inputs: `mode`, `subject`, `subject-name`, `vault-url`, `vault-auth-path` (default `github-jwt`), `vault-role`,
 `vault-jwt-audience`, `vault-ca-cert` (raw or base64 PEM), `transit-path` (default `transit`), `transit-key`
 (default `<owner>-ci-images`; the allow-list is below), `tlog` (`none` | `public` | `private`, default `none`), `rekor-url`, `public-key`
-(file path or https URL), `attest-predicates`, `signing-refs` (default `main,develop`).
+(file path, or an https URL pinned to a 40-hex commit SHA), `attest-predicates`, `signing-refs` (default `main,develop`).
 Outputs: `signature`, `key-version`, `public-key-b64`, `verified`, `tlog-index`, `bundle-path`, `statement-b64`.
 
 ## The reusable: `vault-transit-sign.yaml`
@@ -205,7 +205,8 @@ byte-identical to attest's today: `--use-signing-config=false --tlog-upload=fals
 
 ## Verification and trust
 
-Set `public-key` to the PEM committed in git. The signer verifies with that key, so a signature from any other
+Set `public-key` to the PEM committed in git: a path in the checkout, or an https URL that names a commit by
+its 40-hex SHA (a branch or tag URL is refused, because what it serves can change after review). The signer verifies with that key, so a signature from any other
 key fails the step. Without `public-key`, it verifies with the public key Vault returns. That proves the round
 trip, but not which key signed, so the run summary carries a "not pinned" warning.
 

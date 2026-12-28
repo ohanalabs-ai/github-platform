@@ -21,6 +21,11 @@
 # is safe here because the Vault is throwaway and its role trusts only this repository's tokens. The unit tests
 # (node:test, no network) run in actions-typescript-selftest.yaml. Fork PRs get no OIDC token (GitHub
 # downgrades id-token: write), so the job is skipped for them.
+#
+# NOT A PATTERN TO COPY: the dev Vault's root token is predictable (selftest-<run_id>-<attempt>, visible in the
+# step env), VAULT_ALLOW_HTTP is set, and the selftest-ok role accepts pull_request tokens. All three are safe only
+# because the Vault is a runner-local, per-run, throwaway service container. A real Vault gets https, no root
+# token in CI, and roles bound to refs + events + job_workflow_ref (the signer README, "Vault roles this needs").
 name: 🧪 vault-selftest
 run-name: "🧪 vault-selftest · ${{ github.event_name }} · ${{ github.ref_name }}"
 
@@ -68,7 +73,7 @@ jobs:
           --health-cmd "VAULT_ADDR=http://127.0.0.1:8200 vault status"
           --health-interval 2s --health-timeout 2s --health-retries 15
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
 

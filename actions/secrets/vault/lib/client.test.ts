@@ -1,7 +1,7 @@
 // node --test actions/secrets/vault/lib/client.test.ts — a fake Vault (injected Http), no network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { caHttp, decodeCa, loginFromEnv, normalizeUrl, safePath, Vault, VaultError, type Http, type HttpRequest } from "./client.ts";
+import { caHttp, decodeCa, isLoopbackUrl, loginFromEnv, normalizeUrl, safePath, Vault, VaultError, type Http, type HttpRequest } from "./client.ts";
 
 type Route = (req: HttpRequest) => { status: number; json: unknown };
 function fakeVault(routes: Record<string, Route>) {
@@ -198,4 +198,16 @@ test("loginFromEnv: empty audience → GitHub's default (no argument); https enf
   await assert.rejects(loginFromEnv(core, { VAULT_URL: "https://vault.example.com", VAULT_ROLE: "" }, http), /vault-role is required/);
   assert.equal(calls.length, 1);
   await loginFromEnv(core, { VAULT_URL: "http://127.0.0.1:8200", VAULT_ROLE: "r", VAULT_ALLOW_HTTP: "true" }, fakeVault({ "POST /v1/auth/github-jwt/login": () => LOGIN }).http);
+});
+
+test("M1 — VAULT_ALLOW_HTTP reaches loopback hosts only; a remote http Vault is refused before any request", async () => {
+  const fakeCore = () => ({ core: { getIDToken: async () => "J", setSecret: () => {}, info: () => {} } });
+  for (const u of ["http://127.0.0.1:8200", "http://localhost:8200", "http://[::1]:8200"])
+    await loginFromEnv(fakeCore().core, { VAULT_URL: u, VAULT_ROLE: "r", VAULT_ALLOW_HTTP: "true" }, fakeVault({ "POST /v1/auth/github-jwt/login": () => LOGIN }).http);
+  for (const u of ["http://vault.example.com", "http://100.64.0.7:8200", "http://127.0.0.1.example.com", "http://vault.tailnet.ts.net"]) {
+    const f = fakeVault({ "POST /v1/auth/github-jwt/login": () => LOGIN });
+    await assert.rejects(loginFromEnv(fakeCore().core, { VAULT_URL: u, VAULT_ROLE: "r", VAULT_ALLOW_HTTP: "true" }, f.http), /https/, u);
+    assert.equal(f.calls.length, 0, u);
+  }
+  assert.equal(isLoopbackUrl("not a url"), false);
 });

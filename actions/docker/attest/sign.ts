@@ -18,7 +18,7 @@
 //      VAULT_CACERT (optional PEM path), SBOM_FILE (optional SPDX JSON), SIGNER_WORKFLOW,
 //      OIDC_AUDIENCE, ORG, COSIGN_REPOSITORY (optional: store signatures/attestations elsewhere),
 //      TLOG (none | public | private; default none = today's behaviour), REKOR_URL, REPO_VISIBILITY,
-//      PUBLIC_KEY (optional pinned PEM: file path or https URL — a mismatch with the Vault key refuses BEFORE
+//      PUBLIC_KEY (optional pinned PEM: file path or commit-pinned https URL — a mismatch with the Vault key refuses BEFORE
 //      signing, and the round trip verifies with it)
 // The tlog rules, cosign flags and pinned-key loading are the vault-transit signer's (plan Task 1.5).
 // outputs: signed, key-ref, public-key-b64, builder-id, provenance-file, sbom-attested

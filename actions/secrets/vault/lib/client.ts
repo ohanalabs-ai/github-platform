@@ -250,18 +250,27 @@ export interface LoginCore {
   info(message: string): void;
 }
 
+/** A loopback host (127.0.0.1/8, ::1, localhost): the only hosts VAULT_ALLOW_HTTP may reach over http. */
+export function isLoopbackUrl(u: string): boolean {
+  try {
+    const h = new URL(u).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+  } catch { return false; }
+}
+
 /**
  * Login with the job's GitHub OIDC token. Masks the JWT the moment it exists and the client token the
  * moment the login returns — both before this function (or anything after it) logs a line.
  * env: VAULT_URL, VAULT_AUTH_PATH (default github-jwt), VAULT_ROLE, VAULT_AUDIENCE (empty → GitHub's
- * default audience), VAULT_NAMESPACE, VAULT_CA_CERT (PEM or base64 PEM), VAULT_ALLOW_HTTP (self-test only).
+ * default audience), VAULT_NAMESPACE, VAULT_CA_CERT (PEM or base64 PEM), VAULT_ALLOW_HTTP (self-test only: http:// to a
+ * LOOPBACK host only — a copied env cannot send the JWT and the token over plain http to a remote Vault).
  */
 export async function loginFromEnv(core: LoginCore, env: NodeJS.ProcessEnv, http?: Http): Promise<Vault> {
   const ca = (env.VAULT_CA_CERT || "").trim();
   const vault = new Vault(env.VAULT_URL || "", {
     http: http ?? (ca ? caHttp(ca) : fetchHttp),
     namespace: env.VAULT_NAMESPACE || "",
-    allowHttp: env.VAULT_ALLOW_HTTP === "true",
+    allowHttp: env.VAULT_ALLOW_HTTP === "true" && isLoopbackUrl(env.VAULT_URL || ""),
     onToken: (t) => core.setSecret(t),
   });
   const mount = env.VAULT_AUTH_PATH || "github-jwt";

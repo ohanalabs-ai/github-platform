@@ -96,7 +96,7 @@ on:
         type: string
         default: ""
       public-key:
-        description: "Optional pinned public key of the transit key (an https URL, or a path in this repository) — see docker-image-attest.yaml."
+        description: "Optional pinned public key of the transit key (an https URL pinned to a commit SHA, or a path in this repository) — see docker-image-attest.yaml."
         type: string
         default: ""
       signing-refs:

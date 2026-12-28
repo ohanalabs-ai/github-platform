@@ -44,7 +44,7 @@ on:
         type: string
         required: true
       subject:
-        description: "cosign / manual-as-cosign: <ref>@sha256:… · blob / manual-as-blob: path of the file inside `artifact-name` · digest: sha256:<64 hex>"
+        description: "cosign / manual-as-cosign: <ref>@sha256:… · blob / manual-as-blob: RELATIVE path of the file inside `artifact-name` (no '..', not absolute) · digest: sha256:<64 hex>"
         type: string
         required: true
       subject-name:
@@ -101,7 +101,7 @@ on:
         type: string
         default: ""
       public-key:
-        description: "The pinned public key of the signing key (an https URL, or a path in this repository's checkout). Recommended."
+        description: "The pinned public key of the signing key (an https URL pinned to a commit SHA, or a path in this repository's checkout). Recommended."
         type: string
         default: ""
       attest-predicates:
@@ -113,7 +113,7 @@ on:
         type: string
         default: main,develop
       registry:
-        description: "cosign modes: the registry to log in to (cosign pushes the signature next to the subject)"
+        description: "cosign modes: the registry to log in to with GITHUB_TOKEN (cosign pushes the signature next to the subject); allow-list: ghcr.io"
         type: string
         default: ghcr.io
       join-tailscale:
@@ -191,6 +191,7 @@ jobs:
           MANUAL_SIGN_AS: ${{ inputs.manual-sign-as }}
           PROVENANCE: ${{ inputs.provenance }}
           SIGNER_WORKFLOWS: ${{ inputs.signer-workflows }}
+          REGISTRY: ${{ inputs.registry }}
           SUBJECT: ${{ inputs.subject }}
         with:
           script: |

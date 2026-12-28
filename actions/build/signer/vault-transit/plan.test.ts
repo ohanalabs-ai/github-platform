@@ -6,10 +6,10 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import planRun, { planSign, type PlanInput } from "./plan.ts";
+import planRun, { blobSubjectProblem, planSign, type PlanInput } from "./plan.ts";
 import { cosignProvenanceArgs, ghProvenanceArgs, verifyProvenance } from "./provenance.ts";
 
-const P: PlanInput = { event: "push", mode: "cosign", owner: "planeodev", transitKey: "", manualSignAs: "", provenance: "" };
+const P: PlanInput = { event: "push", mode: "cosign", owner: "planeodev", transitKey: "", manualSignAs: "", provenance: "", subject: "dist/app.tar.gz" };
 
 test("plan: CI modes sign with <owner>-ci-images by default; the owner is lower-cased", () => {
   assert.deepEqual(planSign(P), { sign: true, reason: "push: cosign", signerMode: "cosign", transitKey: "planeodev-ci-images", manual: false });
@@ -62,7 +62,7 @@ function fakeCore() {
   };
 }
 async function withEnv(vars: Record<string, string>, fn: () => Promise<void>) {
-  const keys = ["EVENT_NAME", "MODE", "OWNER", "TRANSIT_KEY", "MANUAL_SIGN_AS", "PROVENANCE", "SUBJECT", "SIGNER_WORKFLOWS"];
+  const keys = ["EVENT_NAME", "MODE", "OWNER", "TRANSIT_KEY", "MANUAL_SIGN_AS", "PROVENANCE", "SUBJECT", "SIGNER_WORKFLOWS", "REGISTRY"];
   const saved: Record<string, string | undefined> = {};
   for (const k of keys) { saved[k] = process.env[k]; delete process.env[k]; }
   Object.assign(process.env, vars);
@@ -110,4 +110,25 @@ test("plan: mode manual's signer-workflows may narrow the builder allow-list, ne
   const M = { ...P, event: "workflow_dispatch", mode: "manual", provenance: "cosign" };
   assert.equal(planSign({ ...M, signerWorkflows: "ohanalabs-ai/github-platform/.github/workflows/helm-chart-cicd.yaml" }).sign, true);
   assert.throws(() => planSign({ ...M, signerWorkflows: "planeodev/app/.github/workflows/build.yaml" }), /can only be narrowed/);
+});
+
+test("M3 — cosign: the registry logged in to with GITHUB_TOKEN is an allow-list (ghcr.io)", () => {
+  assert.equal(planSign({ ...P, registry: "ghcr.io" }).sign, true);
+  for (const r of ["ghcr.io.evil.example", "docker.io", "evil.example", ""]) assert.throws(() => planSign({ ...P, registry: r }), /is not allowed/, r);
+  assert.equal(planSign({ ...P, mode: "digest", subject: "sha256:x", registry: "docker.io" }).sign, true, "no login outside cosign");
+});
+
+test("M4 — blob: the subject stays inside the downloaded artifact", () => {
+  for (const ok of ["app.tar.gz", "dist/app.tar.gz", "./a/b..c"]) assert.equal(blobSubjectProblem(ok), "", ok);
+  for (const bad of ["", "/etc/passwd", "../../.ssh/id", "a/../../b", "a\\..\\b", "C:/x", "-x"]) assert.notEqual(blobSubjectProblem(bad), "", bad);
+  assert.throws(() => planSign({ ...P, mode: "blob", subject: "../../runner/.credentials" }), /'\.\.' segment/);
+  assert.throws(() => planSign({ ...P, event: "workflow_dispatch", mode: "manual", provenance: "github", manualSignAs: "blob", subject: "/etc/hosts" }), /not absolute/);
+});
+
+test("M8 — the plan summary cannot break out of its code spans (backticks, pipes)", async () => {
+  const c = fakeCore();
+  await withEnv({ EVENT_NAME: "pull_request", MODE: "cosign", OWNER: "planeodev", SUBJECT: "ghcr.io/x`<b>|y`@sha256:1" }, () => planRun({ core: c.core }));
+  const row = c.summary.join("").split("\n").find((l) => l.startsWith("| subject"))!;
+  assert.equal((row.match(/`/g) || []).length, 2, row);
+  assert.match(row, /\\\|/);
 });
