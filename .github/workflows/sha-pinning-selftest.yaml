@@ -51,7 +51,7 @@ jobs:
       - name: 🔎 verify (must find the unpinned fixture)
         id: verify1
         continue-on-error: true
-        uses: ./actions/github/dependencies/sha-pinning
+        uses: $/actions/github/dependencies/sha-pinning
         with:
           mode: verify
           working-directory: ${{ steps.repo.outputs.dir }}
@@ -80,7 +80,7 @@ jobs:
 
       - name: 🩹 fix
         id: fix
-        uses: ./actions/github/dependencies/sha-pinning
+        uses: $/actions/github/dependencies/sha-pinning
         with:
           mode: fix
           working-directory: ${{ steps.repo.outputs.dir }}
@@ -122,7 +122,7 @@ jobs:
 
       - name: 🔎 verify again (must pass)
         id: verify2
-        uses: ./actions/github/dependencies/sha-pinning
+        uses: $/actions/github/dependencies/sha-pinning
         with:
           mode: verify
           working-directory: ${{ steps.repo.outputs.dir }}

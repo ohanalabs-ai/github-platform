@@ -143,7 +143,7 @@ jobs:
 
       - name: 🔎 sha-pinning verify
         id: verify
-        uses: ./.sha-pinning-platform/actions/github/dependencies/sha-pinning
+        uses: $/actions/github/dependencies/sha-pinning
         with:
           mode: verify
           lockfile: ${{ inputs.lockfile }}
@@ -236,7 +236,7 @@ jobs:
       # The tools run with the READ token, before any write credential exists in this job.
       - name: 🩹 sha-pinning fix (read token)
         id: fix
-        uses: ./.sha-pinning-platform/actions/github/dependencies/sha-pinning
+        uses: $/actions/github/dependencies/sha-pinning
         with:
           mode: fix
           lockfile: ${{ inputs.lockfile }}
@@ -255,7 +255,7 @@ jobs:
         id: join
         if: ${{ steps.fix.outputs.changed == 'true' && inputs.join-tailscale }}
         continue-on-error: true
-        uses: ./.sha-pinning-platform/actions/network/tailscale/join
+        uses: $/actions/network/tailscale/join
         with:
           oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
           audience: ${{ inputs.tailscale-audience }}
@@ -312,7 +312,7 @@ jobs:
       - name: 🔒 revoke the Vault token
         id: revoke
         if: ${{ always() && steps.vault.outcome == 'success' }}
-        uses: ./.sha-pinning-platform/actions/secrets/vault/revoke-token
+        uses: $/actions/secrets/vault/revoke-token
 
       # Outcomes are passed explicitly (not toJSON(steps): the Vault login's outputs hold the App key).
       - name: 📋 run summary

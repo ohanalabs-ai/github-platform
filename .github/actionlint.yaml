@@ -62,3 +62,9 @@ paths:
   .github/workflows/github-pr-sha-pinning.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+      # `uses: $/<path>` (same repo at the running commit — GitHub's lockfile-friendly local action form) is not known to actionlint yet.
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'
+  .github/workflows/sha-pinning-selftest.yaml:
+    ignore:
+      # `uses: $/<path>` (same repo at the running commit — GitHub's lockfile-friendly local action form) is not known to actionlint yet.
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'
