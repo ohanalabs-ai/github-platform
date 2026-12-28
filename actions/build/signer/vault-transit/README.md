@@ -37,6 +37,41 @@ Inputs: `mode`, `subject`, `subject-name`, `vault-url`, `vault-auth-path` (defau
 (file path or https URL), `attest-predicates`, `signing-refs` (default `main,develop`).
 Outputs: `signature`, `key-version`, `public-key-b64`, `verified`, `tlog-index`, `bundle-path`, `statement-b64`.
 
+## The reusable: `vault-transit-sign.yaml`
+
+[`.github/workflows/vault-transit-sign.yaml`](../../../../.github/workflows/vault-transit-sign.yaml)
+(`workflow_call`) wraps this action for callers. It has three jobs:
+
+- **🧭 plan** (`plan.ts`) decides before anything else runs.
+  - On `pull_request` or `pull_request_target` it does **not** sign and does not fail; it writes a summary.
+  - CI modes (`cosign`, `blob`, `digest`) use `<owner>-ci-images` unless `transit-key` says otherwise.
+    A `*-manual-sign` key is refused there.
+  - `mode: manual` needs `workflow_dispatch` and always signs with `<owner>-manual-sign`.
+- **🔏 sign**: an optional tailnet join, the registry login (cosign), the subject artifact (blob), the
+  provenance check (manual), then this action, then the bundle uploaded as an artifact (blob).
+- **📋 summary** runs `if: always()`.
+
+**`mode: manual`** implements owner decision 3, sign on demand, addons style. The caller repository dispatches
+it for an artifact our builder made. `provenance.ts` refuses to go on unless the subject carries the builder's
+provenance, checked one of two ways:
+
+- `provenance: cosign` (an image): `cosign verify-attestation --type slsaprovenance1` with the **pinned** public
+  key of `<owner>-ci-images` (`provenance-public-key`) and the org's approved-build CUE, the same one admission
+  uses (`docker/attest/policy.ts` `admissionCue`).
+- `provenance: github`: `gh attestation verify --owner <org> --signer-workflow <builder>`.
+
+Only then does it sign, with `<owner>-manual-sign` (Review Focus 1: that key must never satisfy the cluster's
+"built by CI" authority).
+
+**Self-test:** [`.github/workflows/vault-selftest.yaml`](../../../../.github/workflows/vault-selftest.yaml) runs
+against a dev-mode Vault service container with real GitHub OIDC tokens. It covers:
+
+- digest and blob signing, verified with a pinned key;
+- this composite on a push to main;
+- a CAS rotation through `rotate-secret`;
+- a confused-deputy refusal;
+- the `tlog: public` refusal for a simulated private repository, before any Vault call.
+
 ## Policy (`policy.ts`, pure, tested)
 
 The signer runs `decide()` **before any Vault call**: before the OIDC token is requested, and before the pinned
@@ -109,6 +144,6 @@ cosign:
 - `mode: digest` with RSA or Ed25519 keys. Transit RSA defaults to PSS, while `verifyStatement` checks
   ECDSA/PKCS#1 v1.5 over SHA-256, so such a key would fail verification. Use the org's ECDSA keys.
 
-The end-to-end check is `vault-selftest.yaml` (plan Task 1.4).
+The end-to-end check is `vault-selftest.yaml`. It has not run yet: it runs on the PR.
 
 Tests: `node --test actions/build/signer/vault-transit/*.test.ts`.

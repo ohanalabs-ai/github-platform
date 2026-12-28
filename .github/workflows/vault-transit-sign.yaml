@@ -1,0 +1,372 @@
+# 🔏 vault-transit-sign — the reusable around actions/build/signer/vault-transit (plan Task 1.4, INTEGRATE-268).
+#
+#   🧭 plan     plan.ts: pull_request / pull_request_target → NOT signed, a summary, no failure; the key for the
+#               mode (CI modes: <owner>-ci-images; a *-manual-sign key is refused outside mode manual)
+#   🔏 sign     [tailnet join] → [registry login] → [artifact download] → [mode manual: provenance.ts — the
+#               subject must carry OUR builder's provenance, verified with the PINNED CI key + approved-build
+#               CUE (or `gh attestation verify --signer-workflow`)] → the signer (own GitHub OIDC → Vault login,
+#               policy before any Vault call, sign, verify with the pinned key, revoke) → [blob: bundle artifact]
+#   📋 summary  every outcome, `if: always()`
+#
+# mode manual (owner decision 3): sign on demand, addons style — the CALLER repository dispatches it
+# (workflow_dispatch) for an artifact that our builder made; it signs with <owner>-manual-sign ONLY. That key
+# must never satisfy a "built by CI" policy (Review Focus 1: admission's CI authority is <owner>-ci-images +
+# the provenance CUE).
+#
+#   jobs:
+#     sign:
+#       permissions: { contents: read, id-token: write, packages: write }
+#       uses: ohanalabs-ai/github-platform/.github/workflows/vault-transit-sign.yaml@main
+#       with:
+#         mode: cosign
+#         subject: ${{ needs.build.outputs.image_ref }}
+#         vault-url: https://vault.platform.planeo.dev
+#         vault-role: gha-${{ github.repository_owner }}-image-signer
+#         public-key: .github/keys/${{ github.repository_owner }}-ci-images.pub   # in the CALLER's checkout
+#         join-tailscale: true
+#         tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
+#         tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
+name: 🔏 vault-transit-sign
+run-name: 🔏 vault-transit-sign ${{ inputs.mode }} ${{ inputs.subject-name || inputs.subject }}
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "cosign (image / OCI chart by digest) | blob (a file from `artifact-name`) | digest (sha256:<hex>) | manual (provenance check, then <owner>-manual-sign)"
+        type: string
+        required: true
+      subject:
+        description: "cosign / manual-as-cosign: <ref>@sha256:… · blob / manual-as-blob: path of the file inside `artifact-name` · digest: sha256:<64 hex>"
+        type: string
+        required: true
+      subject-name:
+        description: "What the subject is (required for mode digest; a label otherwise)"
+        type: string
+        default: ""
+      artifact-name:
+        description: "blob: the uploaded artifact holding the file (downloaded to $RUNNER_TEMP/subject)"
+        type: string
+        default: ""
+      manual-sign-as:
+        description: "mode manual: cosign (an image) | blob (a file)"
+        type: string
+        default: cosign
+      provenance:
+        description: "mode manual: cosign (verify-attestation slsaprovenance1 with provenance-public-key + approved-build CUE) | github (gh attestation verify --signer-workflow)"
+        type: string
+        default: cosign
+      provenance-public-key:
+        description: "mode manual + provenance cosign: the PINNED public key of <owner>-ci-images (an https URL, or a path in this repository's checkout)"
+        type: string
+        default: ""
+      signer-workflow:
+        description: "mode manual: the builder reusable the provenance must name"
+        type: string
+        default: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml
+      vault-url:
+        description: Vault address (tailnet-only for our orgs → also join-tailscale).
+        type: string
+        required: true
+      vault-auth-path:
+        type: string
+        default: github-jwt
+      vault-role:
+        description: JWT role carrying the signer policy for the key.
+        type: string
+        required: true
+      vault-jwt-audience:
+        description: "`aud` of the GitHub OIDC token — must be in the role's bound_audiences."
+        type: string
+        default: https://github.com/${{ github.repository_owner }}
+      vault-ca-cert:
+        description: Optional PEM (raw or base64) CA bundle for a Vault behind a private CA.
+        type: string
+        default: ""
+      transit-path:
+        type: string
+        default: transit
+      transit-key:
+        description: "CI modes: default <owner>-ci-images (a *-manual-sign key is refused). mode manual: always <owner>-manual-sign."
+        type: string
+        default: ""
+      tlog:
+        description: "none | public (public repositories only) | private (rekor-url)"
+        type: string
+        default: none
+      rekor-url:
+        type: string
+        default: ""
+      public-key:
+        description: "The pinned public key of the signing key (an https URL, or a path in this repository's checkout). Recommended."
+        type: string
+        default: ""
+      attest-predicates:
+        description: "cosign: `<type>=<path>` entries (paths in this repository's checkout or `artifact-name`'s download under $RUNNER_TEMP/subject)"
+        type: string
+        default: ""
+      signing-refs:
+        description: Exact refs allowed to sign (no wildcards).
+        type: string
+        default: main,develop
+      registry:
+        description: "cosign modes: the registry to log in to (cosign pushes the signature next to the subject)"
+        type: string
+        default: ghcr.io
+      join-tailscale:
+        type: boolean
+        default: false
+      tailscale-oauth-client-id:
+        description: The org variable TS_FEDERATED_CLIENT_ID (an identifier, not a secret).
+        type: string
+        default: ""
+      tailscale-audience:
+        description: The org variable TS_FEDERATED_AUDIENCE (an identifier, not a secret).
+        type: string
+        default: ""
+      tailscale-tags:
+        type: string
+        default: tag:ci
+      runs-on:
+        type: string
+        default: ubuntu-latest
+    outputs:
+      signed:
+        description: '"true" when the subject was signed and verified'
+        value: ${{ jobs.sign.outputs.verified || 'false' }}
+      reason:
+        value: ${{ jobs.plan.outputs.reason }}
+      transit-key:
+        value: ${{ jobs.plan.outputs.transit-key }}
+      signature:
+        value: ${{ jobs.sign.outputs.signature }}
+      key-version:
+        value: ${{ jobs.sign.outputs.key-version }}
+      public-key-b64:
+        value: ${{ jobs.sign.outputs.public-key-b64 }}
+      tlog-index:
+        value: ${{ jobs.sign.outputs.tlog-index }}
+      statement-b64:
+        value: ${{ jobs.sign.outputs.statement-b64 }}
+      bundle-artifact:
+        description: "blob: the artifact holding the cosign bundle"
+        value: ${{ jobs.sign.outputs.bundle-artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: 🧭 plan
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sign: ${{ steps.plan.outputs.sign }}
+      reason: ${{ steps.plan.outputs.reason }}
+      signer-mode: ${{ steps.plan.outputs.signer-mode }}
+      transit-key: ${{ steps.plan.outputs.transit-key }}
+      manual: ${{ steps.plan.outputs.manual }}
+    steps:
+      - name: 📦 helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .vault-transit
+          sparse-checkout: actions/build/signer/vault-transit
+          persist-credentials: false
+      - name: 🧭 sign this run? which key?
+        id: plan
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MODE: ${{ inputs.mode }}
+          OWNER: ${{ github.repository_owner }}
+          TRANSIT_KEY: ${{ inputs.transit-key }}
+          MANUAL_SIGN_AS: ${{ inputs.manual-sign-as }}
+          PROVENANCE: ${{ inputs.provenance }}
+          SUBJECT: ${{ inputs.subject }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.vault-transit/actions/build/signer/vault-transit/plan.ts`);
+            await run({ core });
+
+  sign:
+    name: 🔏 sign (${{ needs.plan.outputs.signer-mode }}, ${{ needs.plan.outputs.transit-key }})
+    needs: plan
+    if: needs.plan.outputs.sign == 'true'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+      attestations: read
+    outputs:
+      verified: ${{ steps.sign.outputs.verified }}
+      signature: ${{ steps.sign.outputs.signature }}
+      key-version: ${{ steps.sign.outputs.key-version }}
+      public-key-b64: ${{ steps.sign.outputs.public-key-b64 }}
+      tlog-index: ${{ steps.sign.outputs.tlog-index }}
+      statement-b64: ${{ steps.sign.outputs.statement-b64 }}
+      bundle-artifact: ${{ steps.bundle.outcome == 'success' && format('vault-transit-bundle-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+    steps:
+      - name: 📥 the caller's repository (pinned keys, predicate files)
+        id: caller
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: 📦 helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .vault-transit
+          sparse-checkout: |
+            actions/build/signer/vault-transit
+            actions/secrets/vault/lib
+            actions/docker/attest
+            actions/network/tailscale/join
+            actions/github/run-summary
+          persist-credentials: false
+
+      - name: 🌐 join the tailnet (secretless — Tailscale OIDC federated identity)
+        id: join
+        if: inputs.join-tailscale
+        uses: ./.vault-transit/actions/network/tailscale/join
+        with:
+          oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
+          audience: ${{ inputs.tailscale-audience }}
+          tags: ${{ inputs.tailscale-tags }}
+
+      - name: 🔑 log in to ${{ inputs.registry }} (cosign pushes the signature)
+        id: login
+        if: needs.plan.outputs.signer-mode == 'cosign'
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 📥 the subject artifact
+        id: artifact
+        if: inputs.artifact-name != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/subject
+
+      - name: 🧰 install cosign (provenance check)
+        id: cosign
+        if: needs.plan.outputs.manual == 'true' && inputs.provenance == 'cosign'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: 🧾 mode manual — the subject must carry our builder's provenance
+        id: provenance
+        if: needs.plan.outputs.manual == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PROVENANCE: ${{ inputs.provenance }}
+          SUBJECT: ${{ needs.plan.outputs.signer-mode == 'blob' && format('{0}/subject/{1}', runner.temp, inputs.subject) || inputs.subject }}
+          SIGNER_MODE: ${{ needs.plan.outputs.signer-mode }}
+          PROVENANCE_PUBLIC_KEY: ${{ inputs.provenance-public-key }}
+          ORG: ${{ github.repository_owner }}
+          SIGNER_WORKFLOW: ${{ inputs.signer-workflow }}
+          GH_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.vault-transit/actions/build/signer/vault-transit/provenance.ts`);
+            await run({ core, exec });
+
+      - name: 🔏 sign → verify → revoke (Vault Transit)
+        id: sign
+        uses: ./.vault-transit/actions/build/signer/vault-transit
+        with:
+          mode: ${{ needs.plan.outputs.signer-mode }}
+          subject: ${{ needs.plan.outputs.signer-mode == 'blob' && format('{0}/subject/{1}', runner.temp, inputs.subject) || inputs.subject }}
+          subject-name: ${{ inputs.subject-name }}
+          vault-url: ${{ inputs.vault-url }}
+          vault-auth-path: ${{ inputs.vault-auth-path }}
+          vault-role: ${{ inputs.vault-role }}
+          vault-jwt-audience: ${{ inputs.vault-jwt-audience }}
+          vault-ca-cert: ${{ inputs.vault-ca-cert }}
+          transit-path: ${{ inputs.transit-path }}
+          transit-key: ${{ needs.plan.outputs.transit-key }}
+          tlog: ${{ inputs.tlog }}
+          rekor-url: ${{ inputs.rekor-url }}
+          public-key: ${{ inputs.public-key }}
+          attest-predicates: ${{ inputs.attest-predicates }}
+          signing-refs: ${{ inputs.signing-refs }}
+
+      - name: 📤 the cosign bundle (blob)
+        id: bundle
+        if: needs.plan.outputs.signer-mode == 'blob' && steps.sign.outputs.bundle-path != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vault-transit-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.sign.outputs.bundle-path }}
+          if-no-files-found: error
+
+      - name: 📋 run summary
+        if: always()
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          HELPERS: ${{ github.workspace }}/.vault-transit/actions/github/run-summary
+          TITLE: 🔏 vault-transit-sign
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            🌐 tailnet join=${{ steps.join.outcome }}
+            🔑 registry login=${{ steps.login.outcome }}
+            📥 subject artifact=${{ steps.artifact.outcome }}
+            🧾 provenance check (manual)=${{ steps.provenance.outcome }}
+            🔏 sign → verify → revoke=${{ steps.sign.outcome }}
+            📤 bundle artifact=${{ steps.bundle.outcome }}
+          FACTS: |
+            Mode=${{ inputs.mode }}
+            Key=${{ needs.plan.outputs.transit-key }}
+            Key version=${{ steps.sign.outputs.key-version }}
+            Verified=${{ steps.sign.outputs.verified }}
+            Transparency log=${{ inputs.tlog }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.HELPERS}/summary.ts`);
+            await run({ core });
+
+  summary:
+    name: 📋 summary
+    needs: [plan, sign]
+    if: always()
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: 📦 helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .vault-transit
+          sparse-checkout: actions/github/run-summary
+          persist-credentials: false
+      - name: 📋 run summary
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          HELPERS: ${{ github.workspace }}/.vault-transit/actions/github/run-summary
+          TITLE: 🔏 vault-transit-sign ${{ inputs.mode }}
+          JOB_STATUS: ${{ (needs.sign.result == 'failure' || needs.plan.result == 'failure') && 'failure' || 'success' }}
+          STEP_OUTCOMES: |
+            🧭 plan=${{ needs.plan.result }}
+            🔏 sign=${{ needs.sign.result }}
+          FACTS: |
+            Subject=${{ inputs.subject-name || inputs.subject }}
+            Key=${{ needs.plan.outputs.transit-key }}
+            Why=${{ needs.plan.outputs.reason }}
+            Verified=${{ needs.sign.outputs.verified || 'false' }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.HELPERS}/summary.ts`);
+            await run({ core });

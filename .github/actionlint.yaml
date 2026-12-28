@@ -43,3 +43,7 @@ paths:
   .github/workflows/artifact-keeper.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # vault-transit-sign.yaml checks out actions/build/signer/vault-transit (+ secrets/vault/lib, run-summary) the same way.
+  .github/workflows/vault-transit-sign.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
