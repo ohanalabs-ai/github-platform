@@ -154,9 +154,32 @@ build — nothing else changes in the caller:
 |---|---|---|---|---|
 | 🌐 **public provenance** | the build (`docker-multiarch-cicd`, `attestation-mode: auto`) | PUBLIC repositories | public Sigstore Rekor (GitHub artifact attestation) | anyone — `gh attestation verify`; **not** Planeo admission |
 | 🔏 **Planeo deploy stamp** | `docker-scan-attest` (scan + Vault attest) | push / `workflow_dispatch` on a signing ref (default `main`, `develop`) | none public (Vault Transit; a private Vionix Rekor later — INTEGRATE-32) | **Planeo admission** (`<org>-approved-build` ClusterImagePolicy) |
+| 🧪 **PR stamp** | `docker-scan-attest` with `sign-pull-requests: true` | same-repo `pull_request` (opt-in, the client's switch) | none public (Vault Transit key `<org>-pr-images`) | **nobody's admission** — it proves the signing path on the PR, verified against `refs/pull/<n>/merge` |
 
 A public repo gets **both**; a private repo gets the deploy stamp only. Pull requests are scanned (and
-PR-commented) but never stamped — the push build of the merge is. A push/dispatch on a signing ref that
+PR-commented); by default they are not stamped — the push build of the merge is.
+
+**PR signing is the client's decision** (`sign-pull-requests: true`, INTEGRATE-268). A same-repo PR is
+then stamped with a **separate key** (`<org>-pr-images`, Vault role `gha-<org>-pr-image-signer`, bound to
+event `pull_request` + `docker-image-attest.yaml@refs/heads/main`), re-verified with its public key
+only, and a PR that ends without a verified PR stamp **fails** — the reviewer sees the proof before
+merging. Admission keeps trusting `<org>-ci-images` only: a same-repo branch can edit its own caller,
+so a PR must never produce a deployable digest. Forks (no OIDC token) and `pull_request_target`
+never sign; the release key is refused on a PR (`policy.ts` `decide()`, re-checked in `sign.ts`).
+
+```yaml
+  scan-attest:
+    needs: docker
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-scan-attest.yaml@<sha> # main
+    with:
+      image: ${{ needs.docker.outputs.image_ref }}
+      build-identity: ${{ needs.docker.outputs.build_identity }}   # same-repo PR builds emit it too
+      builder-id: ${{ needs.docker.outputs.builder_id }}
+      sign-pull-requests: true                                       # default false
+      # pr-vault-role / pr-transit-key default to gha-<owner>-pr-image-signer / <owner>-pr-images
+```
+
+A push/dispatch on a signing ref that
 ends **without** a stamp fails the summary job (the stamp was expected). Secretless: the tailnet join
 uses the org's Tailscale OIDC federated identity and the Vault login GitHub OIDC (role
 `gha-<org>-image-signer`); the repo needs no secret. Outputs: `stamped`, `key-ref`, `scan-status`.
@@ -182,7 +205,7 @@ jobs:
     with: { image: "${{ needs.docker.outputs.image_ref }}" }
   attest:
     needs: [docker, scan]
-    if: needs.docker.outputs.build_identity != ''        # PR builds never sign
+    if: github.event_name != 'pull_request'              # docker-scan-attest has the PR switch
     uses: ohanalabs-ai/github-platform/.github/workflows/docker-image-attest.yaml@main
     permissions: { contents: read, packages: write, id-token: write }
     with:
@@ -215,7 +238,8 @@ it into the predicate. A caller cannot feed a foreign identity in. The org-wide 
 | `build-identity` | `""` | the builder's `build_identity` (mode provenance) |
 | `vault-url` / `vault-role` / `transit-key` | — / `gha-<owner>-image-signer` / `<owner>-ci-images` | Vault login + key |
 | `join-tailscale` + `tailscale-oauth-client-id` + `tailscale-audience` | `false` | secretless tailnet join (org variables `TS_FEDERATED_*`) |
-| `signing-refs` | `refs/heads/main,refs/heads/develop` | refs whose runs may sign; `pull_request` never signs |
+| `signing-refs` | `refs/heads/main,refs/heads/develop` | refs whose push / dispatch runs may sign |
+| `sign-pull-requests` | `false` | also sign same-repo `pull_request` runs — `vault-role` / `transit-key` must be the PR pair (`*-pr-images` enforced); `docker-scan-attest` picks it per event and adds `pr-vault-role`, `pr-transit-key`, `pr-public-key` |
 | `tlog` + `rekor-url` | `none` / `""` | `none` = no transparency log (today's behaviour) · `public` = the public Rekor, **public repositories only** · `private` = the org's Rekor (`rekor-url`; public Sigstore hosts refused). The vault-transit signer's rules ([`policy.ts`](../../actions/build/signer/vault-transit/policy.ts)), checked before the Vault login |
 | `public-key` | `""` | the **pinned** public key (an https URL pinned to a commit SHA, or a path in the caller's repository): a Vault key that is not it refuses before signing; the attest round trip and the 🛡️ verify job verify with it instead of the key exported at sign time |
 | outputs | | `signed`, `key-ref`, `public-key-b64`, `builder-id`, `sbom-attested` (the SBOM attestation is verified in both round trips) |
