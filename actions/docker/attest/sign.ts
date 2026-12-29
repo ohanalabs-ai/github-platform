@@ -28,7 +28,7 @@ import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { buildProvenance, claimsFrom, decodeJwtClaims } from "./provenance.ts";
 import { bindProblems, decodeIdentity } from "./identity.ts";
-import { admissionCue, cosignMajor, cosignVersionProblem, decideTlog, signFlags, verifyFlags, type Tlog } from "./policy.ts";
+import { admissionCue, cosignMajor, cosignVersionProblem, decide, decideTlog, isPullRequest, refsRegexFor, signFlags, verifyFlags, type Tlog } from "./policy.ts";
 import { loadPublicKey, sameKey } from "../../build/signer/vault-transit/keys.ts";
 import type { Ctx } from "./types.ts";
 
@@ -50,8 +50,15 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
   const token = e.VAULT_TOKEN || "";
   if (token) core.setSecret(token);
   try {
-    if (e.GITHUB_EVENT_NAME === "pull_request" || e.GITHUB_EVENT_NAME === "pull_request_target") {
-      throw new Error("refusing to sign on a pull_request event"); // defence in depth: plan.ts already skips
+    // defence in depth: the SAME decision plan.ts made, re-taken here from the runner's own env
+    const ev = e.GITHUB_EVENT_NAME || "";
+    if (ev === "pull_request_target") throw new Error("refusing to sign on a pull_request_target event");
+    if (isPullRequest(ev)) {
+      const d = decide({
+        eventName: ev, ref: e.GITHUB_REF || "", signingRefs: "", vaultUrl: e.VAULT_ADDR || "x", vaultRole: "x", transitKey: key,
+        signPullRequests: (e.SIGN_PULL_REQUESTS || "").trim() === "true", repository: e.GITHUB_REPOSITORY || "", headRepository: e.HEAD_REPOSITORY || "",
+      });
+      if (!d.sign) throw new Error(`refusing to sign on a pull_request event: ${d.reason}`);
     }
     if (mode !== "provenance" && mode !== "vuln") throw new Error(`MODE must be provenance | vuln, got '${mode}'`);
     if (!/@sha256:[0-9a-f]{64}$/.test(subject)) throw new Error(`SUBJECT must be <image>@sha256:<digest>, got '${subject}'`);
@@ -117,7 +124,7 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
     const vf = verifyFlags(major, tlog, rekorUrl);
     if (mode === "provenance") {
       const cueFile = join(tmp, "approved-build.cue");
-      writeFileSync(cueFile, admissionCue({ org: e.ORG || self.repository.split("/")[0], signerWorkflow: signer || builder.replace(/^https?:\/\/[^/]+\//, "").split("@")[0] }));
+      writeFileSync(cueFile, admissionCue({ org: e.ORG || self.repository.split("/")[0], signerWorkflow: signer || builder.replace(/^https?:\/\/[^/]+\//, "").split("@")[0], refsRegex: refsRegexFor(e.GITHUB_EVENT_NAME || "") }));
       await exec.exec("cosign", ["verify", "--key", pubFile, ...vf, subject], { silent: true });
       await exec.exec("cosign", ["verify-attestation", "--key", pubFile, ...vf, "--type", "slsaprovenance1", "--policy", cueFile, subject], { silent: true });
       if (sbomAttested) await exec.exec("cosign", ["verify-attestation", "--key", pubFile, ...vf, "--type", "spdxjson", subject], { silent: true });

@@ -31,14 +31,14 @@ const base = {
 const BUILD = encodeIdentity(claimsFrom({ ...base, job_workflow_ref: `${BUILDER}@refs/heads/main` }));
 const SELF_JWT = `h.${Buffer.from(JSON.stringify({ ...base, job_workflow_ref: "ohanalabs-ai/github-platform/.github/workflows/docker-image-attest.yaml@refs/heads/main" })).toString("base64url")}.s`;
 
-function fakeCore() {
+function fakeCore(jwt = SELF_JWT) {
   const out: Record<string, string> = {};
   const summary: string[] = [];
   let failed = "";
   return {
     out, summary, failed: () => failed,
     core: {
-      getIDToken: async () => SELF_JWT, setSecret: () => {}, info: () => {}, notice: () => {}, warning: () => {}, exportVariable: () => {},
+      getIDToken: async () => jwt, setSecret: () => {}, info: () => {}, notice: () => {}, warning: () => {}, exportVariable: () => {},
       setOutput: (k: string, v: string | number) => { out[k] = String(v); }, setFailed: (m: string) => { failed = m; },
       summary: { addRaw: (t: string) => { summary.push(t); return { write: async () => undefined }; } },
     },
@@ -64,7 +64,7 @@ function fakeExec(o: { version?: string; pub?: string } = {}) {
     },
   };
 }
-const KEYS = ["MODE", "SUBJECT", "BUILD_IDENTITY", "TRANSIT_KEY", "TRANSIT_PATH", "VAULT_ADDR", "VAULT_TOKEN", "VAULT_CACERT", "SBOM_FILE", "SIGNER_WORKFLOW", "ORG", "TLOG", "REKOR_URL", "PUBLIC_KEY", "REPO_VISIBILITY", "RUNNER_TEMP", "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_EVENT_NAME", "EVENT_NAME", "REF", "SIGNING_REFS", "VAULT_URL", "VAULT_ROLE", "VAULT_CA_CERT", "SIGNED", "PUBLIC_KEY_B64", "KEY_REF", "PINNED_PUBLIC_KEY", "SBOM_ATTESTED"];
+const KEYS = ["MODE", "SUBJECT", "BUILD_IDENTITY", "TRANSIT_KEY", "TRANSIT_PATH", "VAULT_ADDR", "VAULT_TOKEN", "VAULT_CACERT", "SBOM_FILE", "SIGNER_WORKFLOW", "ORG", "TLOG", "REKOR_URL", "PUBLIC_KEY", "REPO_VISIBILITY", "RUNNER_TEMP", "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_EVENT_NAME", "EVENT_NAME", "REF", "SIGNING_REFS", "VAULT_URL", "VAULT_ROLE", "VAULT_CA_CERT", "SIGNED", "PUBLIC_KEY_B64", "KEY_REF", "PINNED_PUBLIC_KEY", "SBOM_ATTESTED", "SIGN_PULL_REQUESTS", "REPOSITORY", "HEAD_REPOSITORY"];
 async function withEnv(vars: Record<string, string>, fn: () => Promise<void>) {
   const saved: Record<string, string | undefined> = {};
   for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
@@ -180,4 +180,54 @@ test("verify job: the pinned key replaces the exported one; SBOM_ATTESTED adds t
   await withEnv({ ...vEnv, PINNED_PUBLIC_KEY: join(TMP, "missing.pub") }, () => verifyRun({ core: c.core, exec: fakeExec().exec } as never));
   assert.equal(c.out.verified, "false");
   assert.match(c.failed(), /pinned public key: .*does not exist/);
+});
+
+// ── pull_request signing (the client's sign-pull-requests switch, a <org>-pr-images key) ──
+const PRB = { ...base, ref: "refs/pull/13/merge", event_name: "pull_request" };
+const PR_BUILD = encodeIdentity(claimsFrom({ ...PRB, job_workflow_ref: `${BUILDER}@refs/heads/main` }));
+const PR_JWT = `h.${Buffer.from(JSON.stringify({ ...PRB, job_workflow_ref: "ohanalabs-ai/github-platform/.github/workflows/docker-image-attest.yaml@refs/heads/main" })).toString("base64url")}.s`;
+const PR_SIGN_ENV = {
+  ...SIGN_ENV, BUILD_IDENTITY: PR_BUILD, TRANSIT_KEY: "planeodev-pr-images", GITHUB_REF: PRB.ref, GITHUB_EVENT_NAME: "pull_request",
+  SIGN_PULL_REQUESTS: "true", HEAD_REPOSITORY: base.repository,
+};
+
+test("plan: a pull_request signs only with the switch, from the same repo, with a -pr-images key", async () => {
+  const planEnv = { EVENT_NAME: "pull_request", REF: PRB.ref, SIGNING_REFS: "refs/heads/main", VAULT_URL: "https://v", VAULT_ROLE: "gha-planeodev-pr-image-signer", TRANSIT_KEY: "planeodev-pr-images", RUNNER_TEMP: TMP, REPOSITORY: base.repository, HEAD_REPOSITORY: base.repository };
+  const off = fakeCore();
+  await withEnv(planEnv, () => planRun({ core: off.core } as never));
+  assert.equal(off.out.sign, "false");
+  assert.equal(off.out.scope, "pull-request");
+  const on = fakeCore();
+  await withEnv({ ...planEnv, SIGN_PULL_REQUESTS: "true" }, () => planRun({ core: on.core } as never));
+  assert.equal(on.failed(), "");
+  assert.equal(on.out.sign, "true");
+  const fork = fakeCore();
+  await withEnv({ ...planEnv, SIGN_PULL_REQUESTS: "true", HEAD_REPOSITORY: "someone/fork" }, () => planRun({ core: fork.core } as never));
+  assert.equal(fork.out.sign, "false");
+  const releaseKey = fakeCore();
+  await withEnv({ ...planEnv, SIGN_PULL_REQUESTS: "true", TRANSIT_KEY: "planeodev-ci-images" }, () => planRun({ core: releaseKey.core } as never));
+  assert.match(releaseKey.failed(), /pr-images key/);
+  assert.notEqual(releaseKey.out.sign, "true");
+});
+
+test("sign: a same-repo PR with the switch signs with the PR key and asserts the refs/pull CUE", async () => {
+  const c = fakeCore(PR_JWT);
+  const x = fakeExec();
+  await withEnv(PR_SIGN_ENV, () => signRun({ core: c.core, exec: x.exec } as never));
+  assert.equal(c.failed(), "");
+  assert.equal(c.out.signed, "true");
+  assert.ok(x.calls.some((cl) => cl.args[0] === "sign" && cl.args.includes("hashivault://planeodev-pr-images")));
+  const cue = readFileSync(join(TMP, "approved-build.cue"), "utf8");
+  assert.match(cue, /refs\/pull\/\[0-9\]\+\/merge/);
+  assert.doesNotMatch(cue, /main\|develop/);
+});
+
+test("sign (defence in depth): a PR without the switch, from a fork, or with the release key never reaches cosign sign", async () => {
+  for (const extra of [{ SIGN_PULL_REQUESTS: "" }, { HEAD_REPOSITORY: "someone/fork" }, { TRANSIT_KEY: "planeodev-ci-images" }, { GITHUB_EVENT_NAME: "pull_request_target" }]) {
+    const c = fakeCore(PR_JWT);
+    const x = fakeExec();
+    await withEnv({ ...PR_SIGN_ENV, ...extra }, () => signRun({ core: c.core, exec: x.exec } as never));
+    assert.match(c.failed(), /refusing to sign|pr-images key/, JSON.stringify(extra));
+    assert.ok(!x.calls.some((cl) => cl.args[0] === "sign"), JSON.stringify(extra));
+  }
 });

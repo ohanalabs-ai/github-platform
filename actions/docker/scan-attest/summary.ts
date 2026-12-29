@@ -7,10 +7,13 @@
 //                           Anyone can verify it; Planeo admission does NOT trust it.
 //   🔏 Planeo deploy stamp — scan (docker-image-security) + attest with the org's Vault Transit key
 //                           (docker-image-attest). What Planeo admission trusts. Push / dispatch on a
-//                           signing ref only; pull requests never sign.
+//                           signing ref.
+//   🧪 PR stamp           — the same, on a same-repo pull_request, ONLY when the client set
+//                           sign-pull-requests; PR key <org>-pr-images, which admission never trusts.
 //
 // env: NEEDS (toJSON(needs) of scan + attest), IMAGE, IMAGE_DIGEST (optional), BUILDER_ID, EVENT_NAME,
-//      REF, SIGNING_REFS, VISIBILITY (public|private|internal), THRESHOLD, REPO (owner/name)
+//      REF, SIGNING_REFS, SIGN_PULL_REQUESTS, HEAD_REPOSITORY, VISIBILITY (public|private|internal),
+//      THRESHOLD, REPO (owner/name)
 import { parseRefs, refMatches } from "../attest/policy.ts";
 import type { Ctx } from "./types.ts";
 
@@ -18,11 +21,12 @@ type Needs = Record<string, { result?: string; outputs?: Record<string, string> 
 export type PublicProvenance = "present" | "absent" | "not-applicable" | "unknown";
 
 export interface Classification {
-  expectStamp: boolean;      // this run SHOULD produce the deploy stamp (push/dispatch on a signing ref)
+  expectStamp: boolean;      // this run SHOULD produce a stamp (signing ref, or an opted-in same-repo PR)
   expectReason: string;
+  scope: "release" | "pull-request";
   stamp: "signed" | "not-signed" | "skipped";
   publicProvenance: PublicProvenance;
-  ok: boolean;               // false only when a stamp was expected and not produced
+  ok: boolean;               // false only when a stamp was expected and not produced (or not verified)
   verdict: string;
 }
 
@@ -35,10 +39,21 @@ export function digestOf(image: string, explicit = ""): string {
   return m ? m[1] : "";
 }
 
-export function expectation(eventName: string, ref: string, signingRefs: string, image = "x"): { expect: boolean; reason: string } {
+export interface PrSigning { signPullRequests: boolean; repository: string; headRepository: string }
+
+export function expectation(eventName: string, ref: string, signingRefs: string, image = "x", pr?: PrSigning): { expect: boolean; reason: string } {
   if (!image) return { expect: false, reason: "nothing was built in this run (no image)" };
-  if (eventName === "pull_request" || eventName === "pull_request_target") {
-    return { expect: false, reason: `${eventName}: pull requests never get the deploy stamp (untrusted code) — the push build of the merge does` };
+  if (eventName === "pull_request_target") {
+    return { expect: false, reason: "pull_request_target never gets a stamp (base-branch ref, fork code)" };
+  }
+  if (eventName === "pull_request") {
+    if (!pr?.signPullRequests) {
+      return { expect: false, reason: "pull_request: sign-pull-requests is off — the push build of the merge gets the deploy stamp" };
+    }
+    if (!pr.headRepository || pr.headRepository.toLowerCase() !== pr.repository.toLowerCase()) {
+      return { expect: false, reason: `pull_request from ${pr.headRepository || "an unknown head"}: forks never sign` };
+    }
+    return { expect: true, reason: `same-repo pull_request (${ref}) with sign-pull-requests` };
   }
   const refs = parseRefs(signingRefs);
   if (!refMatches(ref, refs)) return { expect: false, reason: `${ref} is not a signing ref (${refs.join(", ") || "none"})` };
@@ -46,18 +61,26 @@ export function expectation(eventName: string, ref: string, signingRefs: string,
 }
 
 export function classify(i: {
-  needs: Needs; eventName: string; ref: string; signingRefs: string; publicProvenance: PublicProvenance; image?: string;
+  needs: Needs; eventName: string; ref: string; signingRefs: string; publicProvenance: PublicProvenance; image?: string; pr?: PrSigning;
 }): Classification {
-  const e = expectation(i.eventName, i.ref, i.signingRefs, i.image ?? "x");
+  const e = expectation(i.eventName, i.ref, i.signingRefs, i.image ?? "x", i.pr);
+  const scope: Classification["scope"] = i.eventName === "pull_request" ? "pull-request" : "release";
   const a = i.needs.attest;
   const stamp: Classification["stamp"] = a?.outputs?.signed === "true" ? "signed" : a?.result === "skipped" || !a ? "skipped" : "not-signed";
-  const ok = !e.expect || stamp === "signed";
+  // signed=true with a failed attest call means the 🛡️ public-key-only re-verification failed: not ok
+  const verified = stamp === "signed" && a?.result !== "failure";
+  const ok = !e.expect || verified;
+  const what = scope === "pull-request" ? "PR stamp" : "deploy stamp";
   const verdict = ok
     ? stamp === "signed"
-      ? "✅ Planeo deploy stamp produced — Planeo admission will accept this digest"
-      : `⏭️ no deploy stamp expected — ${e.reason}`
-    : `❌ deploy stamp EXPECTED (${e.reason}) but not produced — see the scan / attest jobs`;
-  return { expectStamp: e.expect, expectReason: e.reason, stamp, publicProvenance: i.publicProvenance, ok, verdict };
+      ? scope === "pull-request"
+        ? "✅ PR stamp produced and verified (PR key — Planeo admission does NOT accept it; the merge's push build gets the deploy stamp)"
+        : "✅ Planeo deploy stamp produced — Planeo admission will accept this digest"
+      : `⏭️ no ${what} expected — ${e.reason}`
+    : stamp === "signed"
+      ? `❌ ${what} signed but NOT verified (public-key-only re-verification failed) — see the attest / verify jobs`
+      : `❌ ${what} EXPECTED (${e.reason}) but not produced — see the scan / attest jobs`;
+  return { expectStamp: e.expect, expectReason: e.reason, scope, stamp, publicProvenance: i.publicProvenance, ok, verdict };
 }
 
 export function summaryMarkdown(c: Classification, needs: Needs, f: {
@@ -71,12 +94,12 @@ export function summaryMarkdown(c: Classification, needs: Needs, f: {
     unknown: "❔ could not be checked (attestations API unavailable)",
   }[c.publicProvenance];
   const st = {
-    signed: `✅ signed — \`${a?.outputs?.["key-ref"] || "hashivault://<org>-ci-images"}\` (no public log)`,
+    signed: `✅ signed — \`${a?.outputs?.["key-ref"] || "hashivault://<org>-ci-images"}\` (no public log)${c.scope === "pull-request" ? " — PR key, NOT trusted by admission" : ""}`,
     "not-signed": `❌ not signed (attest ${a?.result || "—"})`,
     skipped: `⏭️ skipped — ${c.expectReason}`,
   }[c.stamp];
   const out: string[] = [
-    `## 🔏 Planeo deploy stamp — ${c.ok ? (c.stamp === "signed" ? "✅ STAMPED" : "⏭️ NOT EXPECTED") : "❌ MISSING"}`, "",
+    `## ${c.scope === "pull-request" ? "🧪 PR stamp" : "🔏 Planeo deploy stamp"} — ${c.ok ? (c.stamp === "signed" ? "✅ STAMPED" : "⏭️ NOT EXPECTED") : "❌ MISSING"}`, "",
     c.verdict, "",
     "| Proof | Status | Trusted by |", "|---|---|---|",
     `| 🌐 public provenance (GitHub / Sigstore Rekor) | ${pp} | anyone (public) — not Planeo admission |`,
@@ -106,7 +129,8 @@ export default async function run({ core, github }: Ctx): Promise<void> {
       publicProvenance = (err as { status?: number }).status === 404 ? "absent" : "unknown";
     }
   }
-  const c = classify({ needs, eventName: e.EVENT_NAME || "", ref: e.REF || "", signingRefs: e.SIGNING_REFS || "", publicProvenance, image });
+  const pr: PrSigning = { signPullRequests: (e.SIGN_PULL_REQUESTS || "").trim() === "true", repository: e.REPO || "", headRepository: e.HEAD_REPOSITORY || "" };
+  const c = classify({ needs, eventName: e.EVENT_NAME || "", ref: e.REF || "", signingRefs: e.SIGNING_REFS || "", publicProvenance, image, pr });
   await core.summary.addRaw(summaryMarkdown(c, needs, {
     image, digest, builderId: e.BUILDER_ID || "", threshold: e.THRESHOLD || "", visibility: visibility || "unknown", repo: e.REPO || "",
   }), true).write();

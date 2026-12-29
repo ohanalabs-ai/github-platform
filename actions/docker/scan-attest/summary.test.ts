@@ -14,7 +14,7 @@ test("digestOf prefers an explicit digest, else the image's @sha256, else empty"
   assert.equal(digestOf("ghcr.io/x/y:main"), "");
 });
 
-test("the stamp is expected only on push/dispatch to a signing ref — never on pull requests", () => {
+test("the stamp is expected only on push/dispatch to a signing ref — not on pull requests without the switch", () => {
   assert.equal(expectation("push", "refs/heads/main", REFS).expect, true);
   assert.equal(expectation("workflow_dispatch", "refs/heads/develop", REFS).expect, true);
   assert.equal(expectation("pull_request", "refs/pull/7/merge", REFS).expect, false);
@@ -49,4 +49,36 @@ test("no image built (e.g. a closed PR) → no stamp expected, ok", () => {
   const c = classify({ needs: {}, eventName: "push", ref: "refs/heads/main", signingRefs: REFS, publicProvenance: "unknown", image: "" });
   assert.equal(c.ok, true);
   assert.match(c.expectReason, /nothing was built/);
+});
+
+const PR = { signPullRequests: true, repository: "planeodev/voting", headRepository: "planeodev/voting" };
+const prSigned = { scan: ok(), attest: ok({ signed: "true", "key-ref": "hashivault://planeodev-pr-images" }) };
+
+test("PR stamp: expected only for a same-repo PR with the client's switch", () => {
+  assert.equal(expectation("pull_request", "refs/pull/7/merge", REFS, "x", PR).expect, true);
+  assert.equal(expectation("pull_request", "refs/pull/7/merge", REFS, "x", { ...PR, signPullRequests: false }).expect, false);
+  assert.match(expectation("pull_request", "refs/pull/7/merge", REFS, "x", { ...PR, headRepository: "fork/voting" }).reason, /forks never sign/);
+  assert.equal(expectation("pull_request_target", "refs/heads/main", REFS, "x", PR).expect, false);
+});
+
+test("PR stamp: signed + verified is ok and says admission does NOT accept it; missing fails the PR", () => {
+  const c = classify({ needs: prSigned, eventName: "pull_request", ref: "refs/pull/7/merge", signingRefs: REFS, publicProvenance: "present", pr: PR });
+  assert.equal(c.ok, true);
+  assert.equal(c.scope, "pull-request");
+  assert.match(c.verdict, /PR stamp produced and verified .*does NOT accept/);
+  const md = summaryMarkdown(c, prSigned, { image: IMG, digest: D, builderId: "b", threshold: "NONE", visibility: "public", repo: "planeodev/voting" });
+  assert.match(md, /🧪 PR stamp — ✅ STAMPED/);
+  assert.match(md, /PR key, NOT trusted by admission/);
+  const missing = classify({ needs: { scan: ok(), attest: { result: "skipped" } }, eventName: "pull_request", ref: "refs/pull/7/merge", signingRefs: REFS, publicProvenance: "present", pr: PR });
+  assert.equal(missing.ok, false);
+  assert.match(missing.verdict, /PR stamp EXPECTED/);
+});
+
+test("a stamp signed but not re-verified (attest call failed) is not ok — on PRs and on main", () => {
+  const unverified = { scan: ok(), attest: { result: "failure", outputs: { signed: "true" } } };
+  const p = classify({ needs: unverified, eventName: "pull_request", ref: "refs/pull/7/merge", signingRefs: REFS, publicProvenance: "present", pr: PR });
+  assert.equal(p.ok, false);
+  assert.match(p.verdict, /signed but NOT verified/);
+  const m = classify({ needs: unverified, eventName: "push", ref: "refs/heads/main", signingRefs: REFS, publicProvenance: "present" });
+  assert.equal(m.ok, false);
 });

@@ -13,7 +13,7 @@
 // outputs: verified, attested_by, status, summary_markdown, verification_command, declared_slsa_build_level
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { admissionCue, cosignMajor, cosignVersionProblem, verifyFlags, type Tlog } from "./policy.ts";
+import { admissionCue, cosignMajor, cosignVersionProblem, refsRegexFor, verifyFlags, type Tlog } from "./policy.ts";
 import { loadPublicKey } from "../../build/signer/vault-transit/keys.ts";
 import type { Ctx } from "./types.ts";
 
@@ -58,7 +58,7 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
   };
   if (e.SIGNED !== "true") {
     const reason = e.SIGN_REASON || (e.GITHUB_EVENT_NAME === "pull_request"
-      ? "pull_request runs never sign (merged-PR build) — the push build of the merge commit signs"
+      ? "pull_request: not signed (sign-pull-requests off, or a fork) — the push build of the merge commit signs"
       : "the build did not sign this digest");
     out("not-attested", false, reason);
     core.notice(`❕ ${subject} not attested: ${reason}`);
@@ -77,7 +77,8 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
   const pubFile = join(tmp, "cosign-verify.pub");
   const cueFile = join(tmp, "approved-build-verify.cue");
   writeFileSync(pubFile, pub);
-  writeFileSync(cueFile, admissionCue({ org: e.ORG || "", signerWorkflow: e.SIGNER_WORKFLOW || "" }));
+  // a PR stamp is verified against the PR-scoped ref rule — it can never satisfy the release (admission) rule
+  writeFileSync(cueFile, admissionCue({ org: e.ORG || "", signerWorkflow: e.SIGNER_WORKFLOW || "", refsRegex: refsRegexFor(e.GITHUB_EVENT_NAME || "") }));
   const major = cosignMajor((await exec.getExecOutput("cosign", ["version", "--json"], { silent: true, ignoreReturnCode: true })).stdout);
   const vp = cosignVersionProblem(major, tlog);
   const vf = verifyFlags(major, tlog, rekorUrl);

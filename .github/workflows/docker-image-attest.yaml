@@ -20,7 +20,8 @@
 # sign; planeo-infra vault/clusters/*/github-actions) → token as a step output, revoked at the end.
 # Tailnet: Vault is tailnet-only for our orgs — join-tailscale with the org's Tailscale OIDC
 # federated identity (vars.TS_FEDERATED_CLIENT_ID / vars.TS_FEDERATED_AUDIENCE): no secret anywhere.
-# pull_request runs never sign. All logic: actions/docker/attest/*.ts (github-script, no npm).
+# pull_request runs sign ONLY when the caller sets sign-pull-requests (same-repo PRs, a <org>-pr-images
+# key + its PR role — never the key admission trusts); forks and pull_request_target never sign. All logic: actions/docker/attest/*.ts (github-script, no npm).
 name: 🔏 docker-image-attest
 on:
   workflow_call:
@@ -101,9 +102,16 @@ on:
         type: string
         default: ""
       signing-refs:
-        description: Refs whose runs may sign (exact or trailing-* prefix). pull_request events never sign.
+        description: Refs whose push / workflow_dispatch runs may sign (exact or trailing-* prefix).
         type: string
         default: refs/heads/main,refs/heads/develop
+      sign-pull-requests:
+        description: >-
+          Also sign same-repo pull_request builds (the client's switch, default off). vault-role and
+          transit-key must then be the PR pair (gha-<org>-pr-image-signer / <org>-pr-images): admission
+          never trusts that key, and the stamp is verified against refs/pull/<n>/merge. Forks never sign.
+        type: boolean
+        default: false
       signer-workflow:
         description: The builder reusable the provenance must name (the admission CUE's builder).
         type: string
@@ -184,7 +192,9 @@ jobs:
           persist-credentials: false
 
       - name: 🌐 join the tailnet (secretless — Tailscale OIDC federated identity)
-        if: inputs.join-tailscale && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+        if: >-
+          inputs.join-tailscale && github.event_name != 'pull_request_target' &&
+          (github.event_name != 'pull_request' || (inputs.sign-pull-requests && github.event.pull_request.head.repo.full_name == github.repository))
         uses: ./.docker-attest/actions/network/tailscale/join
         with:
           oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
@@ -223,6 +233,7 @@ jobs:
           transit-key: ${{ inputs.transit-key }}
           transit-path: ${{ inputs.transit-path }}
           signing-refs: ${{ inputs.signing-refs }}
+          sign-pull-requests: ${{ inputs.sign-pull-requests && 'true' || 'false' }}
           signer-workflow: ${{ inputs.signer-workflow }}
           tlog: ${{ inputs.tlog }}
           rekor-url: ${{ inputs.rekor-url }}

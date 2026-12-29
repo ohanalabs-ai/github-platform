@@ -23,7 +23,10 @@
 #         tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
 #         tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
 #
-# Pull requests: scanned (and PR-commented), never stamped — the push build of the merge is. A run on a
+# Pull requests: scanned (and PR-commented); stamped ONLY when the client sets `sign-pull-requests: true`
+# (same-repo PRs; the PR key <owner>-pr-images + role gha-<owner>-pr-image-signer — admission never trusts
+# that key, so a PR stamp proves the signing path without ever making a PR digest deployable). With the
+# switch on, a same-repo PR that does NOT end with a verified PR stamp fails the summary. A run on a
 # ref outside `signing-refs` is scanned and reported, not stamped. A push/dispatch on a signing ref that
 # does NOT end with a stamp fails the summary job (the stamp was expected). Severity gate: report-only by
 # default (`severity-threshold: NONE`); set CRITICAL/HIGH to block — a failed gate means no stamp.
@@ -100,9 +103,28 @@ on:
         type: string
         default: ""
       signing-refs:
-        description: Refs that get the stamp (comma-separated; exact or trailing-* prefix).
+        description: Refs whose push / dispatch runs get the stamp (comma-separated; exact or trailing-* prefix).
         type: string
         default: refs/heads/main,refs/heads/develop
+      sign-pull-requests:
+        description: >-
+          The client's switch: also stamp same-repo pull_request builds (default off), with the PR key
+          below — never the key admission trusts. The PR build must pass build-identity (docker-multiarch-cicd
+          emits it for same-repo PRs). Forks and pull_request_target never sign.
+        type: boolean
+        default: false
+      pr-vault-role:
+        description: "PR signing: Vault role. Default gha-<owner>-pr-image-signer (bound to event pull_request + docker-image-attest on main)."
+        type: string
+        default: ""
+      pr-transit-key:
+        description: "PR signing: transit key. Default <owner>-pr-images. Must end with -pr-images (enforced)."
+        type: string
+        default: ""
+      pr-public-key:
+        description: "PR signing: optional pinned public key of the PR transit key (same forms as public-key)."
+        type: string
+        default: ""
       join-tailscale:
         description: Join the tailnet (Tailscale OIDC federated identity) before the Vault login.
         type: boolean
@@ -144,11 +166,14 @@ jobs:
 
   attest:
     needs: scan
-    # never on pull requests (untrusted code); only after a passing scan; the attest workflow's own plan
-    # step decides the signing ref (non-signing refs report signed=false without touching Vault)
+    # pull requests only with the client's switch and only from this repository (forks: untrusted, no
+    # OIDC); never pull_request_target; only after a passing scan. The attest workflow's own plan step
+    # decides the signing ref (non-signing refs report signed=false without touching Vault)
     if: >-
       inputs.image != '' && inputs.build-identity != '' && needs.scan.result == 'success'
-      && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+      && github.event_name != 'pull_request_target'
+      && (github.event_name != 'pull_request'
+          || (inputs.sign-pull-requests && github.event.pull_request.head.repo.full_name == github.repository))
     permissions:
       contents: read
       packages: write
@@ -161,12 +186,20 @@ jobs:
       signer-workflow: ${{ inputs.signer-workflow }}
       sbom: ${{ inputs.sbom }}
       vault-url: ${{ inputs.vault-url }}
-      vault-role: ${{ inputs.vault-role != '' && inputs.vault-role || format('gha-{0}-image-signer', github.repository_owner) }}
-      transit-key: ${{ inputs.transit-key != '' && inputs.transit-key || format('{0}-ci-images', github.repository_owner) }}
+      # a pull_request ALWAYS takes the PR pair — the release role/key are never offered to PR code
+      vault-role: >-
+        ${{ github.event_name == 'pull_request'
+            && (inputs.pr-vault-role != '' && inputs.pr-vault-role || format('gha-{0}-pr-image-signer', github.repository_owner))
+            || (inputs.vault-role != '' && inputs.vault-role || format('gha-{0}-image-signer', github.repository_owner)) }}
+      transit-key: >-
+        ${{ github.event_name == 'pull_request'
+            && (inputs.pr-transit-key != '' && inputs.pr-transit-key || format('{0}-pr-images', github.repository_owner))
+            || (inputs.transit-key != '' && inputs.transit-key || format('{0}-ci-images', github.repository_owner)) }}
       signing-refs: ${{ inputs.signing-refs }}
+      sign-pull-requests: ${{ inputs.sign-pull-requests }}
       tlog: ${{ inputs.tlog }}
       rekor-url: ${{ inputs.rekor-url }}
-      public-key: ${{ inputs.public-key }}
+      public-key: ${{ github.event_name == 'pull_request' && inputs.pr-public-key || inputs.public-key }}
       join-tailscale: ${{ inputs.join-tailscale }}
       tailscale-oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
       tailscale-audience: ${{ inputs.tailscale-audience }}
@@ -202,6 +235,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           SIGNING_REFS: ${{ inputs.signing-refs }}
+          SIGN_PULL_REQUESTS: ${{ inputs.sign-pull-requests }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           VISIBILITY: ${{ github.event.repository.visibility }}
           THRESHOLD: ${{ inputs.severity-threshold }}
           REPO: ${{ github.repository }}

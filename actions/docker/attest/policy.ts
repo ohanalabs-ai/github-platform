@@ -14,8 +14,19 @@ export interface SignInputs {
   vaultUrl: string;
   vaultRole: string;
   transitKey: string;
+  // pull_request signing — the CLIENT's switch (docker-scan-attest `sign-pull-requests`, default false):
+  signPullRequests?: boolean;
+  repository?: string; // github.repository
+  headRepository?: string; // github.event.pull_request.head.repo.full_name
 }
-export interface Decision { sign: boolean; reason: string }
+export interface Decision { sign: boolean; reason: string; scope: "release" | "pull-request" }
+
+// A pull request signs ONLY with a PR key (<org>-pr-images): Planeo admission trusts <org>-ci-images, and a
+// same-repo branch can edit its own caller — so a PR must never be able to produce a digest admission accepts.
+export const PR_KEY_RE = /-pr-images$/;
+export const PR_REFS_REGEX = "^refs/pull/[0-9]+/merge$";
+export const RELEASE_REFS_REGEX = "^refs/heads/(main|develop)$";
+export const isPullRequest = (eventName: string): boolean => eventName === "pull_request";
 
 export function parseRefs(list: string): string[] {
   return list.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
@@ -26,23 +37,38 @@ export function refMatches(ref: string, patterns: string[]): boolean {
 }
 
 /**
- * Sign only from a trusted build: never a pull_request (untrusted code; the PR role is read-only and
- * the Vault role binds `ref`, so it would 403 anyway), only refs the caller lists (default main /
- * develop — the refs the admission CUE accepts and the org-wide Vault roles are bound to).
+ * Release signing (scope "release"): push / workflow_dispatch on a ref the caller lists (default main / develop —
+ * the refs the admission CUE accepts and the org-wide Vault role is bound to).
+ * PR signing (scope "pull-request"): ONLY when the client opts in (`sign-pull-requests`), ONLY a same-repo PR
+ * (a fork has no OIDC token, and its code is untrusted), ONLY with a `<org>-pr-images` key (never the key
+ * admission trusts) — Vault binds the PR role to event pull_request + this reusable on main.
+ * pull_request_target NEVER signs (its ref is the base branch while it can build a fork's code).
  * Missing configuration is an error, not a silent skip: the caller asked for attestation-mode vault.
  */
 export function decide(i: SignInputs): Decision {
   const missing = ([["vault-url", i.vaultUrl], ["vault-role", i.vaultRole], ["transit-key", i.transitKey]] as const)
     .filter(([, v]) => !v.trim()).map(([k]) => k);
   if (missing.length) throw new Error(`Vault attestation needs input(s): ${missing.join(", ")}`);
-  if (i.eventName === "pull_request" || i.eventName === "pull_request_target") {
-    return { sign: false, reason: `${i.eventName} events never sign (untrusted code); the push build of the merge signs` };
+  if (i.eventName === "pull_request_target") {
+    return { sign: false, scope: "release", reason: "pull_request_target never signs (base-branch ref, fork code)" };
+  }
+  if (isPullRequest(i.eventName)) {
+    if (!i.signPullRequests) {
+      return { sign: false, scope: "pull-request", reason: "pull_request: sign-pull-requests is off (the client's switch) — the push build of the merge signs" };
+    }
+    if (!i.repository || !i.headRepository || i.repository.toLowerCase() !== i.headRepository.toLowerCase()) {
+      return { sign: false, scope: "pull-request", reason: `pull_request from ${i.headRepository || "an unknown head"}: only same-repo PRs sign (forks have no OIDC token)` };
+    }
+    if (!PR_KEY_RE.test(i.transitKey.trim())) {
+      throw new Error(`a pull_request signs only with a <org>-pr-images key, got '${i.transitKey}' — never the key admission trusts`);
+    }
+    return { sign: true, scope: "pull-request", reason: `same-repo pull_request (${i.ref}) — PR key ${i.transitKey}, not trusted by admission` };
   }
   const refs = parseRefs(i.signingRefs);
   if (!refMatches(i.ref, refs)) {
-    return { sign: false, reason: `${i.ref} is not a signing ref (${refs.join(", ") || "none configured"})` };
+    return { sign: false, scope: "release", reason: `${i.ref} is not a signing ref (${refs.join(", ") || "none configured"})` };
   }
-  return { sign: true, reason: `${i.eventName} on ${i.ref}` };
+  return { sign: true, scope: "release", reason: `${i.eventName} on ${i.ref}` };
 }
 
 /** `cosign version --json` → major version (0 when unknown). */
@@ -76,7 +102,7 @@ const cueStr = (re: string) => re.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
 export interface CueInputs {
   org: string; // the GitHub org whose images the policy covers (planeodev | ohanalabs-ai)
-  refsRegex?: string; // default ^refs/heads/(main|develop)$
+  refsRegex?: string; // default RELEASE_REFS_REGEX; PR_REFS_REGEX for a pull-request stamp
   signerWorkflow: string; // ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml
   serverUrl?: string;
 }
@@ -85,7 +111,7 @@ export interface CueInputs {
 export function admissionCue(i: CueInputs): string {
   const server = (i.serverUrl || "https://github.com").replace(/\/+$/, "");
   const repo = `^${reEscape(server)}/${reEscape(i.org)}/[A-Za-z0-9._-]+$`;
-  const ref = i.refsRegex || "^refs/heads/(main|develop)$";
+  const ref = i.refsRegex || RELEASE_REFS_REGEX;
   const path = "^\\.github/workflows/.+\\.ya?ml$";
   const builder = `^${reEscape(server)}/${reEscape(i.signerWorkflow)}@`;
   return [
@@ -109,3 +135,6 @@ export function admissionCue(i: CueInputs): string {
     ``,
   ].join("\n");
 }
+
+/** The ref rule the round-trip verification asserts for this run's stamp. */
+export const refsRegexFor = (eventName: string): string => (isPullRequest(eventName) ? PR_REFS_REGEX : RELEASE_REFS_REGEX);
