@@ -9,7 +9,7 @@
 #                    + `cosign sign --recursive` (+ SPDX SBOM attestation)
 #   mode vuln        a scan result as a `vuln` attestation (the security gate's stamp; INTEGRATE-31)
 #
-# Flow: plan.ts (sign? never on pull_request; only signing-refs) → [tailnet join, federated identity]
+# Flow: plan.ts (sign? signing-refs on push/dispatch; a same-repo pull_request only when sign-pull-requests and a *-pr-images key) → [tailnet join, federated identity]
 # → hashicorp/vault-action (method jwt, GitHub OIDC; token kept as a step OUTPUT, never exported to
 # the job env) → cosign → [Syft SBOM] → sign.ts (attest, verify, revoke the token).
 name: docker-attest
@@ -60,9 +60,13 @@ inputs:
     required: false
     default: transit
   signing-refs:
-    description: "Refs allowed to sign (comma/newline; exact or trailing-* prefix). Never pull_request events."
+    description: "Refs allowed to sign on push / workflow_dispatch (comma/newline; exact or trailing-* prefix)"
     required: false
     default: "refs/heads/main,refs/heads/develop"
+  sign-pull-requests:
+    description: "Sign same-repo pull_request builds too (the client's switch). Requires a <org>-pr-images transit-key and its PR Vault role; admission never trusts that key. Forks and pull_request_target never sign."
+    required: false
+    default: "false"
   signer-workflow:
     description: "The reusable workflow expected as builder (owner/repo/.github/workflows/<file>)"
     required: false
@@ -140,6 +144,9 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         REF: ${{ github.ref }}
         SIGNING_REFS: ${{ inputs.signing-refs }}
+        SIGN_PULL_REQUESTS: ${{ inputs.sign-pull-requests }}
+        REPOSITORY: ${{ github.repository }}
+        HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         VAULT_URL: ${{ inputs.vault-url }}
         VAULT_ROLE: ${{ inputs.vault-role }}
         TRANSIT_KEY: ${{ inputs.transit-key }}
@@ -210,6 +217,8 @@ runs:
         VAULT_CACERT: ${{ steps.plan.outputs.ca-file }}
         SBOM_FILE: ${{ inputs.sbom == 'true' && inputs.mode == 'provenance' && format('{0}/attest-sbom.spdx.json', runner.temp) || '' }}
         SIGNER_WORKFLOW: ${{ inputs.signer-workflow }}
+        SIGN_PULL_REQUESTS: ${{ inputs.sign-pull-requests }}
+        HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         OIDC_AUDIENCE: ${{ inputs.vault-jwt-audience }}
         ORG: ${{ github.repository_owner }}
         TLOG: ${{ inputs.tlog }}
