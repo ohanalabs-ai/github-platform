@@ -1,0 +1,24 @@
+# 🧪 sha-pinning self-test FIXTURE — never runs (GitHub only executes the ROOT .github/workflows of a repo).
+# sha-pinning-selftest-{open-source,enterprise}.yaml copy testdata/repo/ into a fresh git repo and run the composite against it:
+#   • `actions/checkout@v4`            → inline: gha-fix SHA-pins it (`@<sha> # v4`); lockfile: narrowed to an exact tag
+#   • actions/attest-build-provenance  → a REMOTE composite (it nests actions/attest): actions.lock must lock that
+#                                        transitive action too — the part no inline pin can reach
+#   • the reusable-workflow call @main → gha-fix SHA-pins it (the lockfile does not lock jobs.<id>.uses)
+#   • ./act/x (local composite)        → skipped by --ignore-local-actions; gha-fix pins its action.yaml
+name: 🧪 sha-pinning fixture
+run-name: 🧪 sha-pinning fixture (never runs)
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: fixture
+      - uses: ./act/x
+      - run: echo "fixture" >> "$GITHUB_STEP_SUMMARY"
+  setup:
+    uses: ohanalabs-ai/github-platform/.github/workflows/vionix-cicd-setup.yaml@main

@@ -1,0 +1,124 @@
+name: 📌 github/dependencies/sha-pinning
+description: >-
+  Pin a repository's GitHub Actions with gha-fix (digest-pinned image) and gh-actions-lock (pinned binary,
+  sha256-verified). `pin-method: inline` (default) SHA-pins every `uses:` inline (what StepSecurity / Scorecard / zizmor
+  read) and, with `lockfile: true`, adds `.github/workflows/actions.lock` UNDER the SHAs (`--no-narrow`) — which also
+  locks the transitive actions of remote composites. `pin-method: lockfile` narrows step `uses:` to exact tags with the
+  commit in actions.lock only; gha-fix keeps reusable-workflow calls + `action.y?ml` files. `mode: verify` reports
+  (annotations + a diff in the job summary) and restores the tree; `mode: fix` leaves the changes for the caller to
+  commit (this action never commits). Needs Docker on the runner when `pin: true`. Writes a job summary on every outcome.
+  See README.md for the security notes (forced gha-fix config, read-only token, tokens never on argv).
+inputs:
+  mode:
+    description: "verify (report + restore; fails on findings) | fix (leave the changes in the tree)"
+    required: false
+    default: verify
+  pin-method:
+    description: "inline (every uses → @<sha> # ref, + actions.lock --no-narrow) | lockfile (exact tags, commit only in actions.lock)"
+    required: false
+    default: inline
+  working-directory:
+    description: The repository checkout to act on (relative to GITHUB_WORKSPACE, or absolute)
+    required: false
+    default: "."
+  lockfile:
+    description: "Run gh-actions-lock (actions.lock for the step-level uses of the workflows)"
+    required: false
+    default: "true"
+  lockfile-workflows:
+    description: "Space/comma list of workflow paths to lock ('' = the whole .github/workflows; only a full-dir run prunes)"
+    required: false
+    default: ""
+  ignore-local-actions:
+    description: "Pass --ignore-local-actions (REQUIRED in repos with ./.<dir>/actions/... sparse-checkout composites)"
+    required: false
+    default: "true"
+  actions-lock-version:
+    description: "gh-actions-lock release — only versions with a pinned sha256 in sha-pinning.ts can be installed"
+    required: false
+    default: v0.5.1
+  pin:
+    description: "Run gha-fix (reusable-workflow calls + action.y?ml files)"
+    required: false
+    default: "true"
+  pin-scope:
+    description: "pr-changed-files (the PR's workflow/action files; outside a PR event = all) | all"
+    required: false
+    default: pr-changed-files
+  pin-image:
+    description: "gha-fix image — MUST be digest-pinned (<image>@sha256:<64 hex>), anything else is refused"
+    required: false
+    default: ghcr.io/marcellodesales/github-actions-sha-pinning:develop-8e4f1da@sha256:24f63a4ba1466beb2c1492f48774a881140a8a85ccfea9323976cc98aea40ad0
+  ignore-owners:
+    description: "gha-fix --ignore-owners (space/comma list)"
+    required: false
+    default: ""
+  ignore-repos:
+    description: "gha-fix --ignore-repos (space/comma list)"
+    required: false
+    default: ""
+  ignore-dirs:
+    description: "Extra directories neither the scan nor gha-fix descends into (.git, node_modules and helper dot-dirs are always ignored)"
+    required: false
+    default: ""
+  strict-pinning:
+    description: "gha-fix --strict-pinning-202508 (pin everything, actions/* and github/* included)"
+    required: false
+    default: "true"
+  lookup-token:
+    description: "READ-only token both tools use to resolve refs (never a write token)"
+    required: false
+    default: ${{ github.token }}
+  fail-on-findings:
+    description: "verify mode: fail the step when something is not pinned / not locked"
+    required: false
+    default: "true"
+outputs:
+  changed:
+    description: "true when something is (verify) or was (fix) not pinned / not locked"
+    value: ${{ steps.pin.outputs.changed }}
+  diff-file:
+    description: "Path of the binary-safe patch under RUNNER_TEMP (`git apply --index`-able; empty when no change)"
+    value: ${{ steps.pin.outputs.diff-file }}
+  changed-files:
+    description: Comma list of the changed files (relative to working-directory)
+    value: ${{ steps.pin.outputs.changed-files }}
+  lockfile-result:
+    description: "ok | findings | error | skipped"
+    value: ${{ steps.pin.outputs.lockfile-result }}
+  pin-result:
+    description: "ok | findings | error | skipped"
+    value: ${{ steps.pin.outputs.pin-result }}
+  pin-method:
+    description: The pin-method that ran (inline | lockfile)
+    value: ${{ steps.pin.outputs.pin-method }}
+runs:
+  using: composite
+  steps:
+    - name: 📌 gha-fix + gh-actions-lock (${{ inputs.mode }}, ${{ inputs.pin-method }})
+      id: pin
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        HELPERS: ${{ github.action_path }}
+        ACTION_PATH: ${{ github.action_path }}
+        MODE: ${{ inputs.mode }}
+        PIN_METHOD: ${{ inputs.pin-method }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        LOCKFILE: ${{ inputs.lockfile }}
+        LOCKFILE_WORKFLOWS: ${{ inputs.lockfile-workflows }}
+        IGNORE_LOCAL_ACTIONS: ${{ inputs.ignore-local-actions }}
+        ACTIONS_LOCK_VERSION: ${{ inputs.actions-lock-version }}
+        PIN: ${{ inputs.pin }}
+        PIN_SCOPE: ${{ inputs.pin-scope }}
+        PIN_IMAGE: ${{ inputs.pin-image }}
+        IGNORE_OWNERS: ${{ inputs.ignore-owners }}
+        IGNORE_REPOS: ${{ inputs.ignore-repos }}
+        IGNORE_DIRS: ${{ inputs.ignore-dirs }}
+        STRICT_PINNING: ${{ inputs.strict-pinning }}
+        FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        LOOKUP_TOKEN: ${{ inputs.lookup-token }}
+      with:
+        github-token: ${{ inputs.lookup-token }}
+        script: |
+          const { default: run } = await import(`${process.env.HELPERS}/sha-pinning.ts`);
+          await run({ core, github, context, exec });

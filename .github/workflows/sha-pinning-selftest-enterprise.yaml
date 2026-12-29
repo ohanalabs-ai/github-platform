@@ -1,0 +1,156 @@
+# 🧪 sha-pinning-selftest-enterprise — the ENTERPRISE proof of sha-pinning (INTEGRATE-269): our client
+# vionix-pr-sha-pinning.yaml pushing a fix with the vionix-workflow-pinner GitHub App, in our infra.
+#
+# Dependencies:
+#   • vault      secret system — https://vault.platform.planeo.dev, auth path `github-jwt`, role
+#                `gha-${{ github.repository_owner }}-workflow-pinner` (bound to job_workflow_ref =
+#                ohanalabs-ai/github-platform/.github/workflows/vionix-pr-sha-pinning.yaml@refs/heads/main), record
+#                `planeo/data/platform/services/github.com/vionix-workflow-pinner-app` (fields `app_id`, `private-key`)
+#   • tailscale  network — Vault is tailnet-only; org vars TS_FEDERATED_CLIENT_ID / TS_FEDERATED_AUDIENCE
+#
+# Gate: repo/org variable SHA_PINNING_ENTERPRISE_READY == 'true' AND a workflow_dispatch on main — the Vault role only
+# matches when vionix-pr-sha-pinning.yaml runs from refs/heads/main, so the full proof is a dispatch AFTER the merge.
+# Otherwise one small job lists exactly what is missing and SUCCEEDS.
+#
+#   1. 🏗️ fixture  testdata/repo → a one-commit repo; composite `mode: fix` (read token) → artifact = the patch +
+#                  base.bundle + base.sha
+#   2. 🧬 client   vionix-pr-sha-pinning.yaml in self-test mode (selftest-artifact-id): tailnet → Vault → App token →
+#                  push base + fix to the throwaway branch selftest/sha-pinning/<run_id> of THIS repo with the commit
+#                  composite → assert actions.lock via the API → delete the branch (always) → revoke (always).
+# The fixture never touches a PR branch. This file doubles as the documented client example (see the README).
+name: 🧪 sha-pinning-selftest-enterprise
+run-name: 🧪 sha-pinning enterprise self-test (${{ github.event_name }} ${{ github.head_ref || github.ref_name }})
+
+on:
+  pull_request:
+    paths:
+      - "actions/github/dependencies/sha-pinning/**"
+      - ".github/workflows/github-pr-sha-pinning.yaml"
+      - ".github/workflows/vionix-pr-sha-pinning.yaml"
+      - ".github/workflows/sha-pinning-selftest-open-source.yaml"
+      - ".github/workflows/sha-pinning-selftest-enterprise.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    name: 📋 enterprise prerequisites (not ready / not a dispatch on main)
+    if: ${{ !(vars.SHA_PINNING_ENTERPRISE_READY == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 📋 what is missing
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          READY: ${{ vars.SHA_PINNING_ENTERPRISE_READY }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          OWNER: ${{ github.repository_owner }}
+        with:
+          script: |
+            const e = process.env;
+            const md = ['## 🧪 sha-pinning enterprise self-test — ⏭️ not run', ''];
+            if (e.READY !== 'true') {
+              md.push('`SHA_PINNING_ENTERPRISE_READY` is not `true`. Before setting it, the owner creates:', '',
+                '1. the GitHub App **`vionix-workflow-pinner`**, installed on this repo with *Contents* + *Workflows*: read & write;',
+                '2. its Vault record `planeo/data/platform/services/github.com/vionix-workflow-pinner-app` (KV v2 mount `planeo`) with fields `app_id` and `private-key`;',
+                `3. the Vault JWT role \`gha-${e.OWNER}-workflow-pinner\` on auth path \`github-jwt\` (audience \`https://github.com/${e.OWNER}\`), bound to \`job_workflow_ref\` = \`ohanalabs-ai/github-platform/.github/workflows/vionix-pr-sha-pinning.yaml@refs/heads/main\`, policy: read on that one record;`,
+                '4. the repo/org variable **`SHA_PINNING_ENTERPRISE_READY`** = `true` (and the org vars `TS_FEDERATED_CLIENT_ID` / `TS_FEDERATED_AUDIENCE` for the tailnet).', '');
+            }
+            if (e.EVENT !== 'workflow_dispatch' || e.REF !== 'refs/heads/main') {
+              md.push(`This run is \`${e.EVENT}\` on \`${e.REF}\`. A Vault login only matches the role binding when vionix-pr-sha-pinning.yaml runs from **main**, so the full enterprise proof is a **workflow_dispatch on main after the merge**.`, '');
+            }
+            md.push('The open-source baseline (sha-pinning-selftest-open-source.yaml) needs none of this.', '');
+            await core.summary.addRaw(md.join('\n'), true).write();
+
+  fixture:
+    name: 🏗️ fixture patch + base bundle
+    if: vars.SHA_PINNING_ENTERPRISE_READY == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        id: checkout
+        with:
+          persist-credentials: false
+
+      - name: 🏗️ fixture repo (one commit)
+        id: repo
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { fixture } = await import(`${process.env.GITHUB_WORKSPACE}/actions/github/dependencies/sha-pinning/selftest.ts`);
+            await fixture({ core, exec });
+
+      - name: 🩹 fix (read token)
+        id: fix
+        uses: $/actions/github/dependencies/sha-pinning
+        with:
+          mode: fix
+          working-directory: ${{ steps.repo.outputs.dir }}
+          pin-scope: all
+
+      - name: 📦 patch + base.bundle + base.sha
+        id: pack
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          DIR: ${{ steps.repo.outputs.dir }}
+          SHA: ${{ steps.repo.outputs.sha }}
+          PATCH: ${{ steps.fix.outputs.diff-file }}
+        with:
+          script: |
+            const { copyFileSync, mkdirSync, writeFileSync } = await import('node:fs');
+            const out = `${process.env.RUNNER_TEMP}/sha-pinning-enterprise`;
+            mkdirSync(out, { recursive: true });
+            if (!process.env.PATCH) throw new Error('mode: fix produced no patch');
+            copyFileSync(process.env.PATCH, `${out}/sha-pinning-fix.diff`);
+            await exec.exec('git', ['bundle', 'create', `${out}/base.bundle`, 'main'], { cwd: process.env.DIR });
+            writeFileSync(`${out}/base.sha`, `${process.env.SHA}\n`);
+            core.setOutput('dir', out);
+
+      - name: 📤 upload
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sha-pinning-enterprise-fixture
+          path: ${{ steps.pack.outputs.dir }}
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: 📋 run summary
+        if: ${{ always() }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          HELPERS: ${{ github.workspace }}/actions/github/run-summary
+          TITLE: 🏗️ enterprise fixture patch
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            🏗️ fixture repo=${{ steps.repo.outcome }}
+            🩹 fix=${{ steps.fix.outcome }}
+            📦 pack=${{ steps.pack.outcome }}
+            📤 upload=${{ steps.upload.outcome }}
+          FACTS: |
+            Base=${{ steps.repo.outputs.sha }}
+            Files=${{ steps.fix.outputs.changed-files }}
+            Artifact id=${{ steps.upload.outputs.artifact-id }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.HELPERS}/summary.ts`);
+            await run({ core, exec, github, context });
+
+  client:
+    name: 🧬 vionix client (self-test mode → throwaway branch)
+    needs: fixture
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write # the client's commit job: GitHub OIDC → Tailscale + Vault
+    uses: ./.github/workflows/vionix-pr-sha-pinning.yaml
+    with:
+      selftest-artifact-id: ${{ needs.fixture.outputs.artifact-id }}
+      tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
+      tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}

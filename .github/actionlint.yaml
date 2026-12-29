@@ -58,3 +58,23 @@ paths:
   .github/workflows/vionix-signing-canary.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # github-pr-sha-pinning.yaml (devsecops-github) checks out actions/github/{run-summary,dependencies/sha-pinning} the same way and uses `$/`.
+  .github/workflows/github-pr-sha-pinning.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
+      # `uses: $/<path>` (same repo at the running commit — GitHub's lockfile-friendly local action form) is not known to actionlint yet.
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'
+  # vionix-pr-sha-pinning.yaml (our enterprise client) checks out the sha-pinning helpers the same way and uses `$/`.
+  .github/workflows/vionix-pr-sha-pinning.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
+      # `uses: $/<path>` (same repo at the running commit — GitHub's lockfile-friendly local action form) is not known to actionlint yet.
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'
+  .github/workflows/sha-pinning-selftest-open-source.yaml:
+    ignore:
+      # `uses: $/<path>` (same repo at the running commit — GitHub's lockfile-friendly local action form) is not known to actionlint yet.
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'
+  .github/workflows/sha-pinning-selftest-enterprise.yaml:
+    ignore:
+      # `uses: $/<path>` (same repo at the running commit — GitHub's lockfile-friendly local action form) is not known to actionlint yet.
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'

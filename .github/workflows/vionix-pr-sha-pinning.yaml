@@ -1,0 +1,320 @@
+# 🧬 vionix-pr-sha-pinning — OUR enterprise client of github-pr-sha-pinning.yaml (INTEGRATE-269): verify every PR, and
+# push the fix to same-repo PR branches with the vionix-workflow-pinner GitHub App.
+#
+# Dependencies (enterprise — run in our infra):
+#   • vault      secret system — https://vault.platform.planeo.dev, auth path `github-jwt`, role
+#                `gha-${{ github.repository_owner }}-workflow-pinner`, record
+#                `planeo/data/platform/services/github.com/vionix-workflow-pinner-app` (fields `app_id`, `private-key`)
+#   • tailscale  network — Vault is tailnet-only; org vars TS_FEDERATED_CLIENT_ID / TS_FEDERATED_AUDIENCE (federated
+#                identity, no secret), exactly as vionix-cicd-setup.yaml uses them
+#
+# WHY a reusable (and not steps in each caller): the App's private key can write to every repo the App is installed on.
+# If the Vault login lived in a caller's own workflow, the role could only be bound to a repo/org, and any same-repo PR
+# could edit that workflow and read the key. Here the login happens inside THIS file, so Vault binds the role to the
+# OIDC claim job_workflow_ref =
+#     ohanalabs-ai/github-platform/.github/workflows/vionix-pr-sha-pinning.yaml@refs/heads/main
+# — only this file, as merged on main, can read the key; callers choose WHEN it runs, never WHAT it does.
+# Other enterprises: copy this client and bind your secret system to its job_workflow_ref.
+#
+#   1. 🔎📤 pinning  github-pr-sha-pinning.yaml with `publish-patch: true` — read token only, tools + the patch artifact
+#   2. 🩹 commit     same-repo PRs with a patch: tailnet → Vault (role above) → App token (this repo; contents +
+#                    workflows write) → download the patch BY ID → checkout head-ref, refuse if HEAD != head-sha →
+#                    commit composite (bot commit, no force) → revoke the Vault token (always) → summary.
+#                    The write token is minted only after the tools ran, in a different job.
+#   Self-test mode (`selftest-artifact-id`, workflow_dispatch only — sha-pinning-selftest-enterprise.yaml): skips 1;
+#   2 clones the fixture's base bundle from the artifact and pushes base + fix to the throwaway branch
+#   `selftest/sha-pinning/<run_id>` of the calling repo, asserts actions.lock is there via the API, deletes the branch.
+#
+# Caller:
+#   jobs:
+#     sha-pinning:
+#       uses: ohanalabs-ai/github-platform/.github/workflows/vionix-pr-sha-pinning.yaml@main
+#       permissions: { contents: read, pull-requests: read, id-token: write }
+#       with:
+#         tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
+#         tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
+name: 🧬 vionix-pr-sha-pinning
+run-name: 🧬 SHA pinning + auto-commit (vionix-workflow-pinner) for ${{ github.repository }}@${{ github.head_ref || github.ref_name }}
+on:
+  workflow_call:
+    inputs:
+      github-actions-runner:
+        type: string
+        default: ubuntu-latest
+      pin-method:
+        description: "inline (our standard: every uses SHA-pinned inline + actions.lock --no-narrow) | lockfile"
+        type: string
+        default: inline
+      lockfile:
+        type: boolean
+        default: true
+      lockfile-workflows:
+        type: string
+        default: ""
+      ignore-local-actions:
+        type: boolean
+        default: true
+      pin:
+        type: boolean
+        default: true
+      pin-scope:
+        type: string
+        default: pr-changed-files
+      pin-image:
+        type: string
+        default: ghcr.io/marcellodesales/github-actions-sha-pinning:develop-8e4f1da@sha256:24f63a4ba1466beb2c1492f48774a881140a8a85ccfea9323976cc98aea40ad0
+      ignore-owners:
+        type: string
+        default: ""
+      ignore-repos:
+        type: string
+        default: ""
+      ignore-dirs:
+        type: string
+        default: ""
+      strict-pinning:
+        type: boolean
+        default: true
+      fail-on-findings:
+        type: boolean
+        default: true
+      vault-url:
+        type: string
+        default: https://vault.platform.planeo.dev
+      vault-auth-path:
+        type: string
+        default: github-jwt
+      vault-role:
+        description: "Vault JWT role bound to job_workflow_ref = this file @refs/heads/main; reads ONLY the App record"
+        type: string
+        default: gha-${{ github.repository_owner }}-workflow-pinner
+      vault-audience:
+        type: string
+        default: https://github.com/${{ github.repository_owner }}
+      app-secret-path:
+        description: "KV v2 data path of the vionix-workflow-pinner App record (fields app_id, private-key)"
+        type: string
+        default: planeo/data/platform/services/github.com/vionix-workflow-pinner-app
+      join-tailscale:
+        description: Join the tailnet before Vault (Vault is tailnet-only)
+        type: boolean
+        default: true
+      tailscale-oauth-client-id:
+        description: Org variable TS_FEDERATED_CLIENT_ID (not a secret)
+        type: string
+        default: ""
+      tailscale-audience:
+        description: Org variable TS_FEDERATED_AUDIENCE (not a secret)
+        type: string
+        default: ""
+      tailscale-tags:
+        type: string
+        default: tag:ci
+      selftest-artifact-id:
+        description: "SELF-TEST ONLY (workflow_dispatch): id of an artifact of THIS run holding a patch + base.bundle + base.sha"
+        type: string
+        default: ""
+    outputs:
+      changed:
+        value: ${{ jobs.pinning.outputs.changed }}
+      commit:
+        value: ${{ jobs.commit.outputs.commit }}
+
+jobs:
+  pinning:
+    name: 🔎📤 verify + publish the patch
+    if: inputs.selftest-artifact-id == ''
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/github-pr-sha-pinning.yaml
+    with:
+      github-actions-runner: ${{ inputs.github-actions-runner }}
+      publish-patch: true
+      pin-method: ${{ inputs.pin-method }}
+      lockfile: ${{ inputs.lockfile }}
+      lockfile-workflows: ${{ inputs.lockfile-workflows }}
+      ignore-local-actions: ${{ inputs.ignore-local-actions }}
+      pin: ${{ inputs.pin }}
+      pin-scope: ${{ inputs.pin-scope }}
+      pin-image: ${{ inputs.pin-image }}
+      ignore-owners: ${{ inputs.ignore-owners }}
+      ignore-repos: ${{ inputs.ignore-repos }}
+      ignore-dirs: ${{ inputs.ignore-dirs }}
+      strict-pinning: ${{ inputs.strict-pinning }}
+      fail-on-findings: ${{ inputs.fail-on-findings }}
+
+  commit:
+    name: 🩹 commit (vionix-workflow-pinner App)
+    needs: pinning
+    if: >-
+      always() && (
+        (inputs.selftest-artifact-id == '' && needs.pinning.outputs.changed == 'true' && needs.pinning.outputs.patch-artifact-id != ''
+          && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+        || (inputs.selftest-artifact-id != '' && github.event_name == 'workflow_dispatch'))
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC → Tailscale + Vault (no stored secret)
+    env:
+      # hashicorp/vault-action exports VAULT_TOKEN only; actions/secrets/vault/revoke-token reads VAULT_ADDR too.
+      VAULT_ADDR: ${{ inputs.vault-url }}
+      SELFTEST: ${{ inputs.selftest-artifact-id != '' }}
+      BRANCH: ${{ inputs.selftest-artifact-id != '' && format('selftest/sha-pinning/{0}', github.run_id) || needs.pinning.outputs.head-ref }}
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - name: 📦 helpers (this reusable's own commit)
+        id: helpers
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .sha-pinning-platform
+          sparse-checkout: |
+            actions/github/dependencies/sha-pinning
+            actions/github/run-summary
+          persist-credentials: false
+
+      - name: 🌐 join the tailnet (federated identity, no secret)
+        id: join
+        if: ${{ inputs.join-tailscale }}
+        uses: $/actions/network/tailscale/join
+        with:
+          oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
+          audience: ${{ inputs.tailscale-audience }}
+          tags: ${{ inputs.tailscale-tags }}
+
+      - name: 🔐 Vault login (GitHub OIDC, job_workflow_ref-bound role) + the App record
+        id: vault
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+        with:
+          url: ${{ inputs.vault-url }}
+          method: jwt
+          path: ${{ inputs.vault-auth-path }}
+          role: ${{ inputs.vault-role }}
+          jwtGithubAudience: ${{ inputs.vault-audience }}
+          exportEnv: false # outputs only (masked) — the key never lands in the job env
+          exportToken: true
+          secrets: |
+            ${{ inputs.app-secret-path }} app_id | APP_ID ;
+            ${{ inputs.app-secret-path }} private-key | APP_PRIVATE_KEY
+
+      - name: 🔑 GitHub App token (this repo only; contents + workflows write)
+        id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ steps.vault.outputs.APP_ID }}
+          private-key: ${{ steps.vault.outputs.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: 📥 download the patch (by artifact id)
+        id: download
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ inputs.selftest-artifact-id || needs.pinning.outputs.patch-artifact-id }}
+          path: ${{ runner.temp }}/sha-pinning-download
+
+      - name: 🔎 locate the patch
+        id: locate
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/dependencies/sha-pinning
+          STEP: locate
+          DOWNLOAD_DIR: ${{ runner.temp }}/sha-pinning-download
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.HELPERS}/autocommit.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 📥 checkout the PR branch (head-ref)
+        id: checkout
+        if: ${{ env.SELFTEST != 'true' }}
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ needs.pinning.outputs.head-ref }}
+          path: target
+          persist-credentials: false
+
+      - name: 🧪 self-test target (the fixture's base bundle)
+        id: fixture
+        if: ${{ env.SELFTEST == 'true' }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUNDLE: ${{ steps.locate.outputs.bundle }}
+        with:
+          script: |
+            if (!process.env.BUNDLE) throw new Error('self-test artifact has no base.bundle');
+            await exec.exec('git', ['clone', '-q', process.env.BUNDLE, 'target']);
+
+      # The composite refuses when the checked-out HEAD is not the commit the patch was computed on.
+      - name: 📌 commit + push (no force)
+        id: commit
+        uses: $/actions/github/dependencies/sha-pinning/commit
+        with:
+          token: ${{ steps.app.outputs.token }}
+          patch: ${{ steps.locate.outputs.patch }}
+          branch: ${{ env.BRANCH }}
+          expected-sha: ${{ env.SELFTEST == 'true' && steps.locate.outputs.base-sha || needs.pinning.outputs.head-sha }}
+          working-directory: target
+
+      - name: 🧪 self-test — assert actions.lock on the branch, then delete it
+        id: selftest
+        if: ${{ always() && env.SELFTEST == 'true' && steps.app.outcome == 'success' }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const branch = process.env.BRANCH;
+            if (!/^selftest\/sha-pinning\/\d+$/.test(branch)) throw new Error(`refusing to touch ${branch}`);
+            let err = '';
+            try {
+              const { data } = await github.rest.repos.getContent({ owner, repo, path: '.github/workflows/actions.lock', ref: branch });
+              core.info(`actions.lock on ${branch}: ${data.sha}`);
+            } catch (e) { err = `actions.lock not found on ${branch}: ${e.message}`; }
+            try { await github.rest.git.deleteRef({ owner, repo, ref: `heads/${branch}` }); core.info(`deleted ${branch}`); }
+            catch (e) { if (e.status !== 422 && e.status !== 404) err ||= `could not delete ${branch}: ${e.message}`; }
+            await core.summary.addRaw(`## 🧪 enterprise self-test — ${err ? '❌ ' + err : '✅ actions.lock pushed to `' + branch + '` and the branch deleted'}\n`, true).write();
+            if (err) core.setFailed(err);
+
+      - name: 🔒 revoke the Vault token
+        id: revoke
+        if: ${{ always() && steps.vault.outcome == 'success' }}
+        uses: $/actions/secrets/vault/revoke-token
+
+      # Outcomes are passed explicitly (not toJSON(steps): the Vault login's outputs hold the App key).
+      - name: 📋 run summary
+        if: ${{ always() }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/run-summary
+          TITLE: 🩹 vionix sha-pinning commit
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            📦 helpers=${{ steps.helpers.outcome }}
+            🌐 tailnet join=${{ steps.join.outcome }}
+            🔐 Vault login + App record=${{ steps.vault.outcome }}
+            🔑 GitHub App token=${{ steps.app.outcome }}
+            📥 download the patch=${{ steps.download.outcome }}
+            🔎 locate the patch=${{ steps.locate.outcome }}
+            📥 checkout the PR branch=${{ steps.checkout.outcome }}
+            🧪 self-test target=${{ steps.fixture.outcome }}
+            📌 commit + push=${{ steps.commit.outcome }}
+            🧪 self-test assert + delete=${{ steps.selftest.outcome }}
+            🔒 revoke the Vault token=${{ steps.revoke.outcome }}
+          FACTS: |
+            Branch=${{ env.BRANCH }}
+            Self-test=${{ env.SELFTEST }}
+            Commit=${{ steps.commit.outputs.commit }}
+            auto-commit unavailable=${{ (steps.vault.outcome == 'failure' && 'Vault login / App record (role bound to vionix-pr-sha-pinning.yaml@refs/heads/main?)') || (steps.app.outcome == 'failure' && 'GitHub App token (App installed on this repo?)') || (steps.join.outcome == 'failure' && 'tailnet join') || '' }}
+        with:
+          script: |
+            const { existsSync } = await import('node:fs');
+            const f = `${process.env.HELPERS}/summary.ts`;
+            if (existsSync(f)) { const { default: run } = await import(f); await run({ core, exec, github, context }); }
+            else await core.summary.addRaw(`## 📋 ${process.env.TITLE} — ${process.env.JOB_STATUS} (helpers not checked out)\n`, true).write();

@@ -1,3 +1,4 @@
+# Superseded by github-pr-sha-pinning.yaml (INTEGRATE-269)
 # Workflow to pin versions of github actions
 on: 
   workflow_call:

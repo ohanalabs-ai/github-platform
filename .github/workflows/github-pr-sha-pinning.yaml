@@ -1,0 +1,404 @@
+# 📌 github-pr-sha-pinning — SHA pinning + the GitHub workflow lockfile on every PR (devsecops-github, INTEGRATE-269).
+# Generic: usable by ANY GitHub repository with nothing but its GitHub token — no secret system, no private network,
+# no OIDC (`id-token`) and no App minting in here.
+#
+#   pin-method — ONE of two verify jobs runs, the fix follows the same method:
+#     📌 inline   (default) every `uses:` → `@<40-hex sha> # ref` (gha-fix, strict) — the form StepSecurity, OpenSSF
+#                 Scorecard, zizmor & co. read — PLUS, with `lockfile: true`, `.github/workflows/actions.lock` written
+#                 UNDER the inline SHAs (`gh actions-lock --no-narrow`): it also locks the transitive actions of remote
+#                 composites, which no inline pin can reach. Our own repos use this (devsecops-github capability doc).
+#     🔒 lockfile step `uses:` → exact tags (`@v4` → `@v4.3.1`), the commit lives only in actions.lock (GitHub's own
+#                 model); gha-fix keeps reusable-workflow calls (not lockable, gh-actions-lock #179) + action.y?ml.
+#
+#   🔎 verify  every PR, forks included, READ token. The composite actions/github/dependencies/sha-pinning `mode: verify`.
+#              Findings = annotations + a diff in the summary + a red check.
+#   🩹 fix     same-repo PRs only, only when verify found something, only with `publish-patch` or `auto-commit`.
+#              Re-runs the tools in `mode: fix` with the READ token and PUBLISHES the result as ONE binary patch
+#              (artifact `sha-pinning-patch`, 7 days; outputs patch-artifact[-id], head-sha, head-ref).
+#              `auto-commit: true` + `secrets.write-token` → the same job applies + pushes it with the composite
+#              actions/github/dependencies/sha-pinning/commit (bot commit, no force; the token only reaches the push,
+#              after the tools ran). No write-token → push from your own job (a job output cannot carry a token minted
+#              elsewhere into this reusable, so the patch is the hand-over). Our infra: see vionix-pr-sha-pinning.yaml
+#              (the enterprise example — Vault + Tailscale + a GitHub App, bound to that reusable's job_workflow_ref).
+#
+# Caller (open source — just the GitHub token; `write-token` optional):
+#   jobs:
+#     sha-pinning:
+#       uses: ohanalabs-ai/github-platform/.github/workflows/github-pr-sha-pinning.yaml@main
+#       permissions: { contents: read, pull-requests: read }
+#       with: { auto-commit: true }      # pin-method: inline (default) | lockfile
+#       secrets: { write-token: ${{ secrets.SHA_PINNING_WRITE_TOKEN }} }   # fine-grained PAT / App token: contents + workflows write
+name: 📌 github-pr-sha-pinning
+run-name: 📌 SHA pinning + actions.lock for ${{ github.repository }}@${{ github.head_ref || github.ref_name }}
+on:
+  workflow_call:
+    inputs:
+      github-actions-runner:
+        type: string
+        default: ubuntu-latest
+      auto-commit:
+        description: "Same-repo PRs: push the fix as ONE bot commit — needs secrets.write-token (else push from your own job)"
+        type: boolean
+        default: false
+      pin-method:
+        description: "inline (every uses SHA-pinned inline + actions.lock under them) | lockfile (exact tags + actions.lock)"
+        type: string
+        default: inline
+      publish-patch:
+        description: "Same-repo PRs: run the fix and publish it as the `sha-pinning-patch` artifact for a later job to push"
+        type: boolean
+        default: false
+      lockfile:
+        type: boolean
+        default: true
+      lockfile-workflows:
+        description: "Workflows to lock (space/comma; '' = all of .github/workflows)"
+        type: string
+        default: ""
+      ignore-local-actions:
+        type: boolean
+        default: true
+      pin:
+        type: boolean
+        default: true
+      pin-scope:
+        description: "pr-changed-files | all"
+        type: string
+        default: pr-changed-files
+      pin-image:
+        description: gha-fix image, digest-pinned
+        type: string
+        default: ghcr.io/marcellodesales/github-actions-sha-pinning:develop-8e4f1da@sha256:24f63a4ba1466beb2c1492f48774a881140a8a85ccfea9323976cc98aea40ad0
+      ignore-owners:
+        type: string
+        default: ""
+      ignore-repos:
+        type: string
+        default: ""
+      ignore-dirs:
+        type: string
+        default: ""
+      strict-pinning:
+        type: boolean
+        default: true
+      fail-on-findings:
+        type: boolean
+        default: true
+    secrets:
+      write-token:
+        description: "A token with contents + workflows write on this repo, e.g. a fine-grained PAT or an App token stored as a secret"
+        required: false
+    outputs:
+      changed:
+        description: "true when verify found something not pinned / not locked"
+        value: ${{ jobs.verify-inline.outputs.changed || jobs.verify-lockfile.outputs.changed }}
+      patch-artifact:
+        description: "Name of the published patch artifact ('' when none)"
+        value: ${{ jobs.fix.outputs.patch-artifact }}
+      patch-artifact-id:
+        description: "Id of the published patch artifact — download by id, not by name ('' when none)"
+        value: ${{ jobs.fix.outputs.patch-artifact-id }}
+      head-sha:
+        description: The PR head the patch was computed on (the push must start from exactly this commit)
+        value: ${{ jobs.fix.outputs.head-sha }}
+      head-ref:
+        description: The PR branch the patch is for
+        value: ${{ jobs.fix.outputs.head-ref }}
+      commit:
+        description: The auto-commit SHA ('' when none)
+        value: ${{ jobs.fix.outputs.commit }}
+
+jobs:
+  # inline also takes any OTHER value: the composite refuses it (`pin-method must be one of inline | lockfile`) → red.
+  verify-inline:
+    name: 🔎📌 verify — inline SHA pins + actions.lock
+    if: ${{ inputs.pin-method != 'lockfile' }}
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.verify.outputs.changed }}
+    steps:
+      - name: 📥 checkout the PR head
+        id: checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: 📦 helpers (this reusable's own commit)
+        id: helpers
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .sha-pinning-platform
+          sparse-checkout: |
+            actions/github/run-summary
+          persist-credentials: false
+
+      - name: 🔎 sha-pinning verify
+        id: verify
+        uses: $/actions/github/dependencies/sha-pinning
+        with:
+          mode: verify
+          pin-method: ${{ inputs.pin-method }}
+          lockfile: ${{ inputs.lockfile }}
+          lockfile-workflows: ${{ inputs.lockfile-workflows }}
+          ignore-local-actions: ${{ inputs.ignore-local-actions }}
+          pin: ${{ inputs.pin }}
+          pin-scope: ${{ inputs.pin-scope }}
+          pin-image: ${{ inputs.pin-image }}
+          ignore-owners: ${{ inputs.ignore-owners }}
+          ignore-repos: ${{ inputs.ignore-repos }}
+          ignore-dirs: ${{ inputs.ignore-dirs }}
+          strict-pinning: ${{ inputs.strict-pinning }}
+          fail-on-findings: ${{ inputs.fail-on-findings }}
+          lookup-token: ${{ github.token }}
+
+      - name: 📋 run summary
+        if: ${{ always() }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/run-summary
+          TITLE: 🔎📌 verify — inline SHA pins + actions.lock
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            📥 checkout the PR head=${{ steps.checkout.outcome }}
+            📦 helpers=${{ steps.helpers.outcome }}
+            🔎 sha-pinning verify=${{ steps.verify.outcome }}
+          FACTS: |
+            Pin method=${{ steps.verify.outputs.pin-method }}
+            Changed=${{ steps.verify.outputs.changed }}
+            actions.lock=${{ steps.verify.outputs.lockfile-result }}
+            gha-fix=${{ steps.verify.outputs.pin-result }}
+            Files=${{ steps.verify.outputs.changed-files }}
+            Fork PR=${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        with:
+          script: |
+            const { existsSync } = await import('node:fs');
+            const f = `${process.env.HELPERS}/summary.ts`;
+            if (existsSync(f)) { const { default: run } = await import(f); await run({ core, exec, github, context }); }
+            else await core.summary.addRaw(`## 📋 ${process.env.TITLE} — ${process.env.JOB_STATUS} (helpers not checked out)\n`, true).write();
+
+  verify-lockfile:
+    name: 🔎🔒 verify — exact tags + actions.lock
+    if: ${{ inputs.pin-method == 'lockfile' }}
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.verify.outputs.changed }}
+    steps:
+      - name: 📥 checkout the PR head
+        id: checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: 📦 helpers (this reusable's own commit)
+        id: helpers
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .sha-pinning-platform
+          sparse-checkout: |
+            actions/github/run-summary
+          persist-credentials: false
+
+      - name: 🔎 sha-pinning verify
+        id: verify
+        uses: $/actions/github/dependencies/sha-pinning
+        with:
+          mode: verify
+          pin-method: lockfile
+          lockfile: ${{ inputs.lockfile }}
+          lockfile-workflows: ${{ inputs.lockfile-workflows }}
+          ignore-local-actions: ${{ inputs.ignore-local-actions }}
+          pin: ${{ inputs.pin }}
+          pin-scope: ${{ inputs.pin-scope }}
+          pin-image: ${{ inputs.pin-image }}
+          ignore-owners: ${{ inputs.ignore-owners }}
+          ignore-repos: ${{ inputs.ignore-repos }}
+          ignore-dirs: ${{ inputs.ignore-dirs }}
+          strict-pinning: ${{ inputs.strict-pinning }}
+          fail-on-findings: ${{ inputs.fail-on-findings }}
+          lookup-token: ${{ github.token }}
+
+      - name: 📋 run summary
+        if: ${{ always() }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/run-summary
+          TITLE: 🔎🔒 verify — exact tags + actions.lock
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            📥 checkout the PR head=${{ steps.checkout.outcome }}
+            📦 helpers=${{ steps.helpers.outcome }}
+            🔎 sha-pinning verify=${{ steps.verify.outcome }}
+          FACTS: |
+            Pin method=${{ steps.verify.outputs.pin-method }}
+            Changed=${{ steps.verify.outputs.changed }}
+            actions.lock=${{ steps.verify.outputs.lockfile-result }}
+            gha-fix=${{ steps.verify.outputs.pin-result }}
+            Files=${{ steps.verify.outputs.changed-files }}
+            Fork PR=${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        with:
+          script: |
+            const { existsSync } = await import('node:fs');
+            const f = `${process.env.HELPERS}/summary.ts`;
+            if (existsSync(f)) { const { default: run } = await import(f); await run({ core, exec, github, context }); }
+            else await core.summary.addRaw(`## 📋 ${process.env.TITLE} — ${process.env.JOB_STATUS} (helpers not checked out)\n`, true).write();
+
+  fix:
+    name: 🩹 fix (publish the patch / auto-commit)
+    needs: [verify-inline, verify-lockfile]
+    if: >-
+      always() && (inputs.publish-patch || inputs.auto-commit)
+      && (needs.verify-inline.outputs.changed == 'true' || needs.verify-lockfile.outputs.changed == 'true')
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read # pin-scope pr-changed-files lists the PR's files
+    env:
+      # secrets are not allowed in `if:` — expose only whether one was passed
+      HAS_WRITE_TOKEN: ${{ secrets.write-token != '' }}
+    outputs:
+      changed: ${{ steps.fix.outputs.changed }}
+      patch-artifact: ${{ steps.upload.outputs.artifact-id != '' && 'sha-pinning-patch' || '' }}
+      patch-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      head-sha: ${{ github.event.pull_request.head.sha }}
+      head-ref: ${{ github.event.pull_request.head.ref }}
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - name: 📥 checkout the PR branch
+        id: checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          persist-credentials: false
+
+      - name: 📦 helpers (this reusable's own commit)
+        id: helpers
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .sha-pinning-platform
+          sparse-checkout: |
+            actions/github/dependencies/sha-pinning
+            actions/github/run-summary
+          persist-credentials: false
+
+      - name: 🧭 branch has not moved
+        id: guard
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/dependencies/sha-pinning
+          STEP: guard
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.HELPERS}/autocommit.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 🩹 sha-pinning fix (read token, ${{ inputs.pin-method }})
+        id: fix
+        uses: $/actions/github/dependencies/sha-pinning
+        with:
+          mode: fix
+          pin-method: ${{ inputs.pin-method }}
+          lockfile: ${{ inputs.lockfile }}
+          lockfile-workflows: ${{ inputs.lockfile-workflows }}
+          ignore-local-actions: ${{ inputs.ignore-local-actions }}
+          pin: ${{ inputs.pin }}
+          pin-scope: ${{ inputs.pin-scope }}
+          pin-image: ${{ inputs.pin-image }}
+          ignore-owners: ${{ inputs.ignore-owners }}
+          ignore-repos: ${{ inputs.ignore-repos }}
+          ignore-dirs: ${{ inputs.ignore-dirs }}
+          strict-pinning: ${{ inputs.strict-pinning }}
+          lookup-token: ${{ github.token }}
+
+      - name: 📤 publish the patch (sha-pinning-patch)
+        id: upload
+        if: ${{ steps.fix.outputs.changed == 'true' && steps.fix.outputs.diff-file != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sha-pinning-patch
+          path: ${{ steps.fix.outputs.diff-file }}
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: ↩️ reset the tree (the patch applies to the PR head)
+        id: reset
+        if: ${{ inputs.auto-commit && env.HAS_WRITE_TOKEN == 'true' && steps.upload.outcome == 'success' }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/dependencies/sha-pinning
+          STEP: reset
+          CHANGED_FILES: ${{ steps.fix.outputs.changed-files }}
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.HELPERS}/autocommit.ts`);
+            await run({ core, exec, github, context });
+
+      - name: 📌 commit + push (secrets.write-token, no force)
+        id: commit
+        if: ${{ steps.reset.outcome == 'success' }}
+        uses: $/actions/github/dependencies/sha-pinning/commit
+        with:
+          token: ${{ secrets.write-token }}
+          patch: ${{ steps.fix.outputs.diff-file }}
+          branch: ${{ github.event.pull_request.head.ref }}
+          expected-sha: ${{ github.event.pull_request.head.sha }}
+
+      - name: 🔑 auto-commit without a write token
+        id: no-token
+        if: ${{ inputs.auto-commit && env.HAS_WRITE_TOKEN != 'true' && steps.fix.outputs.changed == 'true' }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const msg = 'auto-commit needs secrets.write-token, or push from your own job with actions/github/dependencies/sha-pinning/commit (see README)';
+            await core.summary.addRaw(`## 🩹 sha-pinning auto-commit — ❌ not possible\n\n${msg}. The fix is published as the \`sha-pinning-patch\` artifact.\n`, true).write();
+            core.setFailed(msg);
+
+      - name: 📋 run summary
+        if: ${{ always() }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          HELPERS: ${{ github.workspace }}/.sha-pinning-platform/actions/github/run-summary
+          TITLE: 🩹 sha-pinning fix
+          JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            📥 checkout the PR branch=${{ steps.checkout.outcome }}
+            📦 helpers=${{ steps.helpers.outcome }}
+            🧭 branch has not moved=${{ steps.guard.outcome }}
+            🩹 sha-pinning fix=${{ steps.fix.outcome }}
+            📤 publish the patch=${{ steps.upload.outcome }}
+            ↩️ reset the tree=${{ steps.reset.outcome }}
+            📌 commit + push=${{ steps.commit.outcome }}
+            🔑 auto-commit without a write token=${{ steps.no-token.outcome }}
+          FACTS: |
+            Pin method=${{ inputs.pin-method }}
+            Branch=${{ github.event.pull_request.head.ref }}
+            Head=${{ github.event.pull_request.head.sha }}
+            Changed=${{ steps.fix.outputs.changed }}
+            Files=${{ steps.fix.outputs.changed-files }}
+            Patch artifact id=${{ steps.upload.outputs.artifact-id }}
+            Commit=${{ steps.commit.outputs.commit }}
+        with:
+          script: |
+            const { existsSync } = await import('node:fs');
+            const f = `${process.env.HELPERS}/summary.ts`;
+            if (existsSync(f)) { const { default: run } = await import(f); await run({ core, exec, github, context }); }
+            else await core.summary.addRaw(`## 📋 ${process.env.TITLE} — ${process.env.JOB_STATUS} (helpers not checked out)\n`, true).write();
