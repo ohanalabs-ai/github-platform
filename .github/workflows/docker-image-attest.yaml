@@ -20,8 +20,8 @@
 # sign; planeo-infra vault/clusters/*/github-actions) → token as a step output, revoked at the end.
 # Tailnet: Vault is tailnet-only for our orgs — join-tailscale with the org's Tailscale OIDC
 # federated identity (vars.TS_FEDERATED_CLIENT_ID / vars.TS_FEDERATED_AUDIENCE): no secret anywhere.
-# pull_request runs sign ONLY when the caller sets sign-pull-requests (same-repo PRs, a <org>-pr-images
-# key + its PR role — never the key admission trusts); forks and pull_request_target never sign. All logic: actions/docker/attest/*.ts (github-script, no npm).
+# pull_request runs sign ONLY when the caller sets sign-pull-requests (same-repo PRs, a *-pr-images
+# key + the PR role — never the key admission trusts); forks and pull_request_target never sign. All logic: actions/docker/attest/*.ts (github-script, no npm).
 name: 🔏 docker-image-attest
 on:
   workflow_call:
@@ -108,7 +108,7 @@ on:
       sign-pull-requests:
         description: >-
           Also sign same-repo pull_request builds (the client's switch, default off). vault-role and
-          transit-key must then be the PR pair (gha-<org>-pr-image-signer / <org>-pr-images): admission
+          transit-key must then be the PR pair (gha-pr-image-signer / github-pr-images, shared by the orgs): admission
           never trusts that key, and the stamp is verified against refs/pull/<n>/merge. Forks never sign.
         type: boolean
         default: false

@@ -9,7 +9,7 @@
 //                           (docker-image-attest). What Planeo admission trusts. Push / dispatch on a
 //                           signing ref.
 //   🧪 PR stamp           — the same, on a same-repo pull_request, ONLY when the client set
-//                           sign-pull-requests; PR key <org>-pr-images, which admission never trusts.
+//                           sign-pull-requests; PR key github-pr-images (shared), which admission never trusts.
 //
 // env: NEEDS (toJSON(needs) of scan + attest), IMAGE, IMAGE_DIGEST (optional), BUILDER_ID, EVENT_NAME,
 //      REF, SIGNING_REFS, SIGN_PULL_REQUESTS, HEAD_REPOSITORY, VISIBILITY (public|private|internal),

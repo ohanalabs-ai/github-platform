@@ -64,7 +64,7 @@ inputs:
     required: false
     default: "refs/heads/main,refs/heads/develop"
   sign-pull-requests:
-    description: "Sign same-repo pull_request builds too (the client's switch). Requires a <org>-pr-images transit-key and its PR Vault role; admission never trusts that key. Forks and pull_request_target never sign."
+    description: "Sign same-repo pull_request builds too (the client's switch). Requires a *-pr-images transit-key (default github-pr-images) and the PR Vault role; admission never trusts that key. Forks and pull_request_target never sign."
     required: false
     default: "false"
   signer-workflow:

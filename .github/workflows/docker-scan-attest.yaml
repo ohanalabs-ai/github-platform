@@ -24,7 +24,8 @@
 #         tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
 #
 # Pull requests: scanned (and PR-commented); stamped ONLY when the client sets `sign-pull-requests: true`
-# (same-repo PRs; the PR key <owner>-pr-images + role gha-<owner>-pr-image-signer — admission never trusts
+# (same-repo PRs; the shared PR key github-pr-images + role gha-pr-image-signer, ONE for planeodev and
+# ohanalabs-ai — admission never trusts
 # that key, so a PR stamp proves the signing path without ever making a PR digest deployable). With the
 # switch on, a same-repo PR that does NOT end with a verified PR stamp fails the summary. A run on a
 # ref outside `signing-refs` is scanned and reported, not stamped. A push/dispatch on a signing ref that
@@ -114,11 +115,11 @@ on:
         type: boolean
         default: false
       pr-vault-role:
-        description: "PR signing: Vault role. Default gha-<owner>-pr-image-signer (bound to event pull_request + docker-image-attest on main)."
+        description: "PR signing: Vault role. Default gha-pr-image-signer (one role for both orgs; bound to event pull_request + docker-image-attest on main)."
         type: string
         default: ""
       pr-transit-key:
-        description: "PR signing: transit key. Default <owner>-pr-images. Must end with -pr-images (enforced)."
+        description: "PR signing: transit key. Default github-pr-images (shared by both orgs). Must end with -pr-images (enforced)."
         type: string
         default: ""
       pr-public-key:
@@ -189,11 +190,11 @@ jobs:
       # a pull_request ALWAYS takes the PR pair — the release role/key are never offered to PR code
       vault-role: >-
         ${{ github.event_name == 'pull_request'
-            && (inputs.pr-vault-role != '' && inputs.pr-vault-role || format('gha-{0}-pr-image-signer', github.repository_owner))
+            && (inputs.pr-vault-role != '' && inputs.pr-vault-role || 'gha-pr-image-signer')
             || (inputs.vault-role != '' && inputs.vault-role || format('gha-{0}-image-signer', github.repository_owner)) }}
       transit-key: >-
         ${{ github.event_name == 'pull_request'
-            && (inputs.pr-transit-key != '' && inputs.pr-transit-key || format('{0}-pr-images', github.repository_owner))
+            && (inputs.pr-transit-key != '' && inputs.pr-transit-key || 'github-pr-images')
             || (inputs.transit-key != '' && inputs.transit-key || format('{0}-ci-images', github.repository_owner)) }}
       signing-refs: ${{ inputs.signing-refs }}
       sign-pull-requests: ${{ inputs.sign-pull-requests }}

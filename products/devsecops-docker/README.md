@@ -154,14 +154,15 @@ build — nothing else changes in the caller:
 |---|---|---|---|---|
 | 🌐 **public provenance** | the build (`docker-multiarch-cicd`, `attestation-mode: auto`) | PUBLIC repositories | public Sigstore Rekor (GitHub artifact attestation) | anyone — `gh attestation verify`; **not** Planeo admission |
 | 🔏 **Planeo deploy stamp** | `docker-scan-attest` (scan + Vault attest) | push / `workflow_dispatch` on a signing ref (default `main`, `develop`) | none public (Vault Transit; a private Vionix Rekor later — INTEGRATE-32) | **Planeo admission** (`<org>-approved-build` ClusterImagePolicy) |
-| 🧪 **PR stamp** | `docker-scan-attest` with `sign-pull-requests: true` | same-repo `pull_request` (opt-in, the client's switch) | none public (Vault Transit key `<org>-pr-images`) | **nobody's admission** — it proves the signing path on the PR, verified against `refs/pull/<n>/merge` |
+| 🧪 **PR stamp** | `docker-scan-attest` with `sign-pull-requests: true` | same-repo `pull_request` (opt-in, the client's switch) | none public (Vault Transit key `github-pr-images`, one for both orgs) | **nobody's admission** — it proves the signing path on the PR, verified against `refs/pull/<n>/merge` |
 
 A public repo gets **both**; a private repo gets the deploy stamp only. Pull requests are scanned (and
 PR-commented); by default they are not stamped — the push build of the merge is.
 
 **PR signing is the client's decision** (`sign-pull-requests: true`, INTEGRATE-268). A same-repo PR is
-then stamped with a **separate key** (`<org>-pr-images`, Vault role `gha-<org>-pr-image-signer`, bound to
-event `pull_request` + `docker-image-attest.yaml@refs/heads/main`), re-verified with its public key
+then stamped with a **separate key** (`github-pr-images`, Vault role `gha-pr-image-signer` — ONE pair for
+planeodev and ohanalabs-ai, bound to both org ids, event `pull_request` + `docker-image-attest.yaml@refs/heads/main`;
+the verify CUE still pins the org), re-verified with its public key
 only, and a PR that ends without a verified PR stamp **fails** — the reviewer sees the proof before
 merging. Admission keeps trusting `<org>-ci-images` only: a same-repo branch can edit its own caller,
 so a PR must never produce a deployable digest. Forks (no OIDC token) and `pull_request_target`
@@ -176,7 +177,7 @@ never sign; the release key is refused on a PR (`policy.ts` `decide()`, re-check
       build-identity: ${{ needs.docker.outputs.build_identity }}   # same-repo PR builds emit it too
       builder-id: ${{ needs.docker.outputs.builder_id }}
       sign-pull-requests: true                                       # default false
-      # pr-vault-role / pr-transit-key default to gha-<owner>-pr-image-signer / <owner>-pr-images
+      # pr-vault-role / pr-transit-key default to gha-pr-image-signer / github-pr-images
 ```
 
 A push/dispatch on a signing ref that

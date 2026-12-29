@@ -21,7 +21,8 @@ export interface SignInputs {
 }
 export interface Decision { sign: boolean; reason: string; scope: "release" | "pull-request" }
 
-// A pull request signs ONLY with a PR key (<org>-pr-images): Planeo admission trusts <org>-ci-images, and a
+// A pull request signs ONLY with a PR key (*-pr-images; github-pr-images is shared by the orgs — the CUE still pins
+// the org): Planeo admission trusts <org>-ci-images, and a
 // same-repo branch can edit its own caller — so a PR must never be able to produce a digest admission accepts.
 export const PR_KEY_RE = /-pr-images$/;
 export const PR_REFS_REGEX = "^refs/pull/[0-9]+/merge$";
@@ -40,7 +41,7 @@ export function refMatches(ref: string, patterns: string[]): boolean {
  * Release signing (scope "release"): push / workflow_dispatch on a ref the caller lists (default main / develop —
  * the refs the admission CUE accepts and the org-wide Vault role is bound to).
  * PR signing (scope "pull-request"): ONLY when the client opts in (`sign-pull-requests`), ONLY a same-repo PR
- * (a fork has no OIDC token, and its code is untrusted), ONLY with a `<org>-pr-images` key (never the key
+ * (a fork has no OIDC token, and its code is untrusted), ONLY with a `*-pr-images` key (never the key
  * admission trusts) — Vault binds the PR role to event pull_request + this reusable on main.
  * pull_request_target NEVER signs (its ref is the base branch while it can build a fork's code).
  * Missing configuration is an error, not a silent skip: the caller asked for attestation-mode vault.
@@ -60,7 +61,7 @@ export function decide(i: SignInputs): Decision {
       return { sign: false, scope: "pull-request", reason: `pull_request from ${i.headRepository || "an unknown head"}: only same-repo PRs sign (forks have no OIDC token)` };
     }
     if (!PR_KEY_RE.test(i.transitKey.trim())) {
-      throw new Error(`a pull_request signs only with a <org>-pr-images key, got '${i.transitKey}' — never the key admission trusts`);
+      throw new Error(`a pull_request signs only with a *-pr-images key, got '${i.transitKey}' — never the key admission trusts`);
     }
     return { sign: true, scope: "pull-request", reason: `same-repo pull_request (${i.ref}) — PR key ${i.transitKey}, not trusted by admission` };
   }
