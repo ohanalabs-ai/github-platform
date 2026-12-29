@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ACTIONS_LOCK_CHECKSUMS, actionsLockAsset, bool, helperDirs, ignoreDirsFor, installActionsLock, isIgnored, listCandidates,
-  lockArgs, mergePins, nextStep, parseHunks, parsePorcelain, pinDockerArgs, relevantFiles, renderSummary, scopeToWorkdir,
+  lockArgs, mergePins, nextStep, pinMethod, parseHunks, parsePorcelain, pinDockerArgs, relevantFiles, renderSummary, scopeToWorkdir,
   sha256Hex, splitList, toolEnv, truncate,
 } from "./sha-pinning.ts";
 import type { PinOpts, Report } from "./sha-pinning.ts";
@@ -90,6 +90,9 @@ test("lockArgs: fix = flags + workflows; verify = --verify; never --accept-moved
   assert.deepEqual(lockArgs("fix", [".github/workflows/a.yaml"], false), [".github/workflows/a.yaml"]);
   assert.deepEqual(lockArgs("verify", ["a.yaml", "b.yaml"], true), ["--verify", "--ignore-local-actions", "a.yaml", "b.yaml"]);
   for (const m of ["fix", "verify"] as const) assert.ok(!lockArgs(m, ["--accept-moved", "-x"], true).includes("--accept-moved"));
+  // pin-method inline: the fix keeps the inline SHAs (--no-narrow); verify takes no narrowing flag
+  assert.deepEqual(lockArgs("fix", [], true, true), ["--ignore-local-actions", "--no-narrow"]);
+  assert.deepEqual(lockArgs("verify", [], true, true), ["--verify", "--ignore-local-actions"]);
 });
 
 const opts = (o: Partial<PinOpts> = {}): PinOpts => ({
@@ -202,10 +205,23 @@ test("splitList / bool / truncate", () => {
 });
 
 const rep = (o: Partial<Report> = {}): Report => ({
-  mode: "verify", lockfile: "ok", pin: "ok", lockFiles: [], pinFiles: [], changedFiles: [], diff: "", lockOutput: "", notes: [], failed: false, ...o,
+  mode: "verify", method: "inline", lockfile: "ok", pin: "ok", lockFiles: [], pinFiles: [], changedFiles: [], diff: "", lockOutput: "", notes: [], failed: false, ...o,
+});
+
+test("pinMethod: inline default, lockfile, invalid values and impossible combinations are refused", () => {
+  assert.equal(pinMethod("", true, true), "inline");
+  assert.equal(pinMethod(undefined, true, false), "inline");
+  assert.equal(pinMethod(" lockfile ", false, true), "lockfile");
+  assert.throws(() => pinMethod("both", true, true), /inline \| lockfile/);
+  assert.throws(() => pinMethod("inline", false, true), /needs pin: true/);
+  assert.throws(() => pinMethod("lockfile", true, false), /needs lockfile: true/);
 });
 
 test("summary: table on every outcome, diff block, next step", () => {
+  assert.match(renderSummary(rep()), /pin-method `inline`[\s\S]*every `uses:`[\s\S]*--no-narrow/);
+  assert.match(renderSummary(rep({ method: "lockfile" })), /pin-method `lockfile`[\s\S]*reusable-workflow calls/);
+  assert.match(nextStep(rep({ changedFiles: ["a"] })), /--no-narrow/);
+  assert.doesNotMatch(nextStep(rep({ method: "lockfile", changedFiles: ["a"] })), /--no-narrow/);
   assert.match(nextStep(rep()), /nothing to do/);
   assert.match(nextStep(rep({ changedFiles: ["a"] })), /mode: fix/);
   assert.match(nextStep(rep({ mode: "fix", changedFiles: ["a"] })), /calling workflow commits/);
@@ -232,7 +248,7 @@ const TOKEN = "ghs_readonlylookuptokenvalue";
 
 function fakeEnv(root: string, mode: string, extra: Record<string, string> = {}) {
   Object.assign(process.env, {
-    MODE: mode, GITHUB_WORKSPACE: root, WORKING_DIRECTORY: ".", RUNNER_TEMP: mkdtempSync(join(tmpdir(), "rt-")),
+    MODE: mode, PIN_METHOD: "", GITHUB_WORKSPACE: root, WORKING_DIRECTORY: ".", RUNNER_TEMP: mkdtempSync(join(tmpdir(), "rt-")),
     LOCKFILE: "true", LOCKFILE_WORKFLOWS: "", IGNORE_LOCAL_ACTIONS: "true", ACTIONS_LOCK_VERSION: "v0.5.1", PIN: "true",
     PIN_SCOPE: "all", PIN_IMAGE: IMAGE, IGNORE_OWNERS: "", IGNORE_REPOS: "", IGNORE_DIRS: "", STRICT_PINNING: "true",
     FAIL_ON_FINDINGS: "true", LOOKUP_TOKEN: TOKEN, ACTION_PATH: "/elsewhere/sha-pinning", ...extra,
@@ -264,8 +280,9 @@ function harness() {
       calls.push({ cmd: "gh-actions-lock", args, token: o.env?.GH_TOKEN });
       const lock = join(o.cwd, ".github/workflows/actions.lock");
       if (args.includes("--verify")) return existsSync(lock) ? { exitCode: 0, stdout: "ok", stderr: "" } : { exitCode: 1, stdout: "", stderr: "actions.lock missing" };
-      edit(join(o.cwd, ".github/workflows/fixture.yaml"), "actions/checkout@v4\n", "actions/checkout@v4.3.1\n");
-      writeFileSync(lock, "# fake lock\nactions/checkout@v4.3.1\n");
+      const noNarrow = args.includes("--no-narrow");
+      if (!noNarrow) edit(join(o.cwd, ".github/workflows/fixture.yaml"), "actions/checkout@v4\n", "actions/checkout@v4.3.1\n");
+      writeFileSync(lock, `# fake lock\n'actions/checkout@${noNarrow ? SHA_B : "v4.3.1"}':\n'actions/attest@${SHA_A}':\n`);
       return { exitCode: 0, stdout: "wrote actions.lock", stderr: "" };
     },
   };
@@ -282,16 +299,65 @@ function harness() {
 
 const fakeInstall = async () => "/fake/gh-actions-lock";
 
-test("run(): verify finds + restores, fix pins + locks, verify again is green", async () => {
+function fixtureRepo(): string {
   const root = mkdtempSync(join(tmpdir(), "fixture-"));
   cpSync(join(fileURLToPath(new URL(".", import.meta.url)), "testdata/repo"), root, { recursive: true });
   for (const a of [["init", "-q", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture"]]) {
     assert.equal(spawnSync("git", a, { cwd: root }).status, 0);
   }
+  return root;
+}
+const commitAll = (root: string, m: string) => {
+  assert.equal(spawnSync("git", ["add", "-A"], { cwd: root }).status, 0);
+  assert.equal(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", m], { cwd: root }).status, 0);
+};
+
+test("run() pin-method inline (default): every uses SHA-pinned inline, lockfile under them with --no-narrow", async () => {
+  const root = fixtureRepo();
+  fakeEnv(root, "verify", { PIN_METHOD: "" });
+  let h = harness();
+  let r = await run(h.ctx, { install: fakeInstall });
+  assert.equal(h.outputs["pin-method"], "inline");
+  assert.equal(h.outputs.changed, "true");
+  assert.ok(r.diff.includes(`checkout@${SHA_B} # v4`), "inline: the step pin is NOT left to the lockfile");
+  assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).stdout, "");
+
+  fakeEnv(root, "fix", { PIN_METHOD: "inline" });
+  h = harness();
+  r = await run(h.ctx, { install: fakeInstall });
+  assert.equal(h.failed.length, 0, h.failed.join());
+  const lockCall = h.calls.find((c) => c.cmd === "gh-actions-lock");
+  assert.ok(lockCall?.args.includes("--no-narrow"), "inline fix runs gh-actions-lock --no-narrow");
+  const wf = readFileSync(join(root, ".github/workflows/fixture.yaml"), "utf8");
+  assert.match(wf, new RegExp(`actions/checkout@${SHA_B} # v4\n`), "the inline SHA survived the lockfile run");
+  assert.doesNotMatch(wf, /checkout@v4\.3\.1/);
+  assert.match(readFileSync(join(root, ".github/workflows/actions.lock"), "utf8"), /actions\/attest@/);
+  assert.match(h.summary, /pin-method `inline`/);
+
+  commitAll(root, "pin");
+  fakeEnv(root, "verify", { PIN_METHOD: "inline" });
+  h = harness();
+  await run(h.ctx, { install: fakeInstall });
+  assert.equal(h.failed.length, 0, h.failed.join());
+  assert.equal(h.outputs.changed, "false");
+});
+
+test("run(): an invalid pin-method fails before any tool runs and still writes the summary", async () => {
+  const root = fixtureRepo();
+  fakeEnv(root, "verify", { PIN_METHOD: "both" });
+  const h = harness();
+  await run(h.ctx, { install: fakeInstall });
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.failed.length, 1);
+  assert.match(h.summary, /inline \| lockfile/);
+});
+
+test("run() pin-method lockfile: verify finds + restores, fix pins + locks, verify again is green", async () => {
+  const root = fixtureRepo();
   const orig = readFileSync(join(root, ".github/workflows/fixture.yaml"), "utf8");
 
   // 1. verify: findings, annotations, tree restored, failed
-  fakeEnv(root, "verify");
+  fakeEnv(root, "verify", { PIN_METHOD: "lockfile" });
   let h = harness();
   let r = await run(h.ctx, { install: fakeInstall });
   assert.equal(h.outputs.changed, "true");
@@ -310,7 +376,7 @@ test("run(): verify finds + restores, fix pins + locks, verify again is green", 
   assert.ok(h.calls.find((c) => c.cmd === "gh-actions-lock")?.args.includes("--verify"));
 
   // 2. fix: changes stay, actions.lock created, nothing fails
-  fakeEnv(root, "fix");
+  fakeEnv(root, "fix", { PIN_METHOD: "lockfile" });
   h = harness();
   r = await run(h.ctx, { install: fakeInstall });
   assert.equal(h.failed.length, 0, h.failed.join());
@@ -334,11 +400,12 @@ test("run(): verify finds + restores, fix pins + locks, verify again is green", 
   assert.equal(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "pin"], { cwd: root }).status, 0);
   assert.equal(spawnSync("git", ["add", "-A"], { cwd: root }).status, 0);
   assert.equal(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "lock"], { cwd: root }).status, 0);
-  fakeEnv(root, "verify");
+  fakeEnv(root, "verify", { PIN_METHOD: "lockfile" });
   h = harness();
   r = await run(h.ctx, { install: fakeInstall });
   assert.equal(h.failed.length, 0, h.failed.join());
   assert.equal(h.outputs.changed, "false");
+  assert.equal(h.outputs["pin-method"], "lockfile");
   assert.equal(h.outputs["lockfile-result"], "ok");
   assert.equal(h.outputs["pin-result"], "ok");
   assert.match(h.summary, /nothing to do/);
@@ -382,7 +449,15 @@ test("selftest helpers: fixture repo + fixedProblems", async () => {
   assert.match(sha, /^[0-9a-f]{40}$/);
   assert.equal(out.dir, dir);
   assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).stdout, "");
-  assert.equal(readFixed(dir).length, 5, "the untouched fixture has every problem");
-  const wf = `      - uses: actions/checkout@v4.3.1\n    uses: ohanalabs-ai/github-platform/.github/workflows/vionix-cicd-setup.yaml@${SHA_A} # main\n`;
-  assert.deepEqual(fixedProblems(wf, `    - uses: actions/cache@${SHA_B} # v4\n`, true), []);
+  assert.equal(readFixed(dir).length, 6, "the untouched fixture has every inline problem");
+  assert.equal(readFixed(dir, "lockfile").length, 6, "… and every lockfile problem");
+  const call = `    uses: ohanalabs-ai/github-platform/.github/workflows/vionix-cicd-setup.yaml@${SHA_A} # main\n`;
+  const act = `    - uses: actions/cache@${SHA_B} # v4\n`;
+  const lock = `'actions/attest@${SHA_A}':\n`;
+  const inl = `      - uses: actions/checkout@${SHA_B} # v4\n      - uses: actions/attest-build-provenance@${SHA_A} # v3\n${call}`;
+  const tag = `      - uses: actions/checkout@v4.3.1\n      - uses: actions/attest-build-provenance@v3.2.0\n${call}`;
+  assert.deepEqual(fixedProblems("inline", inl, act, lock), []);
+  assert.deepEqual(fixedProblems("lockfile", tag, act, lock), []);
+  assert.match(fixedProblems("inline", tag, act, lock).join(), /not SHA-pinned inline/);
+  assert.match(fixedProblems("inline", inl, act, "'actions/checkout@v4':\n").join(), /transitive actions\/attest/);
 });

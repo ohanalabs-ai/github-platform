@@ -9,6 +9,14 @@
 //     `action.y?ml` files — rewriting them to `@<40-hex sha> # <ref>`. When the lockfile is on, gha-fix's rewrites of
 //     step-level `uses:` in lock-owned workflow files are DROPPED (mergePins), so the two tools never fight.
 //
+// pin-method (what a `uses:` line looks like after a fix):
+//   • inline   (default) gha-fix SHA-pins EVERY `uses:` inline (`o/r@<40 hex> # vX`) — what StepSecurity, OpenSSF
+//              Scorecard, zizmor & co. read. With `lockfile: true` gh-actions-lock then runs with `--no-narrow`: it keeps
+//              the inline SHAs and still writes actions.lock, which ALSO locks the transitive actions of remote composites
+//              (the part no inline pin can reach) — verified 2026-12-28 with the pinned v0.5.1 binary.
+//   • lockfile           step `uses:` become exact tags (`@v4` → `@v4.3.1`), the commit lives only in actions.lock;
+//              gha-fix keeps reusable-workflow calls + action files (mergePins below). Needs `lockfile: true`.
+//
 // Order: gha-fix → mergePins → gh-actions-lock (fix) / `--verify`. `verify` mode collects the diff, annotates it, writes it
 // to the summary and RESTORES the tree; `fix` mode leaves the changes in place (the caller workflow commits — this
 // module never commits). Every run writes a job summary.
@@ -19,7 +27,7 @@
 // `pin.api-server` — i.e. send the token to any host. We always pass `-c /etc/gha-fix/gha-fix.yaml` (an empty file
 // mounted read-only) and `GITHUB_API_URL=https://api.github.com`.
 //
-// env: MODE, WORKING_DIRECTORY, LOCKFILE, LOCKFILE_WORKFLOWS, IGNORE_LOCAL_ACTIONS, ACTIONS_LOCK_VERSION, PIN, PIN_SCOPE,
+// env: MODE, PIN_METHOD, WORKING_DIRECTORY, LOCKFILE, LOCKFILE_WORKFLOWS, IGNORE_LOCAL_ACTIONS, ACTIONS_LOCK_VERSION, PIN, PIN_SCOPE,
 //      PIN_IMAGE, IGNORE_OWNERS, IGNORE_REPOS, IGNORE_DIRS, STRICT_PINNING, FAIL_ON_FINDINGS, LOOKUP_TOKEN, ACTION_PATH,
 //      RUNNER_TEMP, GITHUB_WORKSPACE.
 import { createHash } from "node:crypto";
@@ -32,6 +40,16 @@ export interface Ctx { core: Any; github: Any; context: Any; exec: Any }
 
 export type Result = "ok" | "findings" | "error" | "skipped";
 export type Mode = "verify" | "fix";
+export type PinMethod = "inline" | "lockfile";
+export const PIN_METHODS: PinMethod[] = ["inline", "lockfile"];
+// The method + the tool switches it needs; throws on an invalid combination (never silently degrade a pin policy).
+export function pinMethod(raw: string | undefined, pinOn: boolean, lockOn: boolean): PinMethod {
+  const m = (raw ?? "").trim() || "inline";
+  if (!PIN_METHODS.includes(m as PinMethod)) throw new Error(`pin-method must be one of ${PIN_METHODS.join(" | ")}, got '${m}'`);
+  if (m === "inline" && !pinOn) throw new Error("pin-method inline needs pin: true (gha-fix writes the inline SHAs)");
+  if (m === "lockfile" && !lockOn) throw new Error("pin-method lockfile needs lockfile: true (the commit lives only in actions.lock)");
+  return m as PinMethod;
+}
 
 // ── gh-actions-lock: pinned releases only ─────────────────────────────────────────────────────────────────────
 // sha256 of the release assets (verified 2026-12-28; build provenance release.yml@refs/tags/v0.5.1). A version
@@ -167,10 +185,12 @@ export function listCandidates(root: string, ignoreDirs: string[]): string[] {
 }
 
 // ── argv builders (asserted in the tests: never a token, never --accept-moved) ─────────────────────────────────────
-export function lockArgs(mode: Mode, workflows: string[], ignoreLocal: boolean): string[] {
+// `noNarrow` (pin-method inline): keep the inline SHAs / refs exactly as written and only add the lock.
+export function lockArgs(mode: Mode, workflows: string[], ignoreLocal: boolean, noNarrow = false): string[] {
   const flags: string[] = [];
   if (mode === "verify") flags.push("--verify");
   if (ignoreLocal) flags.push("--ignore-local-actions");
+  if (noNarrow && mode === "fix") flags.push("--no-narrow");
   const wf = workflows.filter((w) => w !== "--accept-moved" && !w.startsWith("-"));
   return [...flags, ...wf];
 }
@@ -294,6 +314,7 @@ export const isPinnable = (p: string): boolean => isWorkflowFile(p) || isActionF
 const ICON: Record<Result, string> = { ok: "✅", findings: "⚠️", error: "❌", skipped: "⏭️" };
 export interface Report {
   mode: Mode;
+  method: PinMethod;
   lockfile: Result;
   pin: Result;
   lockFiles: string[];
@@ -309,15 +330,22 @@ export function nextStep(r: Report): string {
   const findings = r.changedFiles.length > 0 || r.lockfile === "findings";
   if (!findings) return "nothing to do — every action is pinned and the lockfile is current";
   if (r.mode === "fix") return "changes left in the working tree — the calling workflow commits them (auto-commit) or you commit them";
-  return "run `mode: fix` (the reusable's `auto-commit: true` does it on same-repo PRs), or locally: `gh actions-lock --ignore-local-actions` + `gha-fix pin`, then commit";
+  const lock = r.method === "inline" ? "`gh actions-lock --ignore-local-actions --no-narrow`" : "`gh actions-lock --ignore-local-actions`";
+  return r.method === "inline"
+    ? `run \`mode: fix\` (the reusable's \`auto-commit: true\` does it on same-repo PRs), or locally: \`gha-fix pin --strict-pinning-202508\` then ${lock}, then commit`
+    : `run \`mode: fix\` (the reusable's \`auto-commit: true\` does it on same-repo PRs), or locally: \`gha-fix pin\` + ${lock}, then commit`;
 }
 export function renderSummary(r: Report): string {
   const fl = (xs: string[]) => (xs.length ? xs.map((x) => `\`${x}\``).join("<br>") : "—");
   const md = [
-    `## 📌 sha-pinning — ${r.mode}${r.failed ? " — ❌ failed" : ""}`, "",
+    `## 📌 sha-pinning — ${r.mode} — pin-method \`${r.method}\`${r.failed ? " — ❌ failed" : ""}`, "",
     "| tool | covers | result | files |", "|---|---|---|---|",
-    `| 🔒 gh-actions-lock | step \`uses:\` in workflows → \`actions.lock\` | ${ICON[r.lockfile]} ${r.lockfile} | ${fl(r.lockFiles)} |`,
-    `| 📌 gha-fix | reusable-workflow calls + \`action.y?ml\` | ${ICON[r.pin]} ${r.pin} | ${fl(r.pinFiles)} |`, "",
+    r.method === "inline"
+      ? `| 📌 gha-fix | every \`uses:\` → \`@<sha> # ref\` (workflows + \`action.y?ml\`) | ${ICON[r.pin]} ${r.pin} | ${fl(r.pinFiles)} |`
+      : `| 📌 gha-fix | reusable-workflow calls + \`action.y?ml\` | ${ICON[r.pin]} ${r.pin} | ${fl(r.pinFiles)} |`,
+    r.method === "inline"
+      ? `| 🔒 gh-actions-lock \`--no-narrow\` | the inline SHAs + transitive actions of composites → \`actions.lock\` | ${ICON[r.lockfile]} ${r.lockfile} | ${fl(r.lockFiles)} |`
+      : `| 🔒 gh-actions-lock | step \`uses:\` → exact tags + \`actions.lock\` (transitive included) | ${ICON[r.lockfile]} ${r.lockfile} | ${fl(r.lockFiles)} |`, "",
     `**Next step:** ${nextStep(r)}`, "",
   ];
   if (r.notes.length) md.push(...r.notes.map((n) => `- ${n}`), "");
@@ -347,7 +375,8 @@ export default async function run({ core, github, context, exec }: Ctx, deps: De
   if (token) core.setSecret(token);
   delete process.env.LOOKUP_TOKEN; // children get it only under the name each tool reads
 
-  const r: Report = { mode, lockfile: "skipped", pin: "skipped", lockFiles: [], pinFiles: [], changedFiles: [], diff: "", lockOutput: "", notes: [], failed: false };
+  let method: PinMethod = "inline";
+  const r: Report = { mode, method, lockfile: "skipped", pin: "skipped", lockFiles: [], pinFiles: [], changedFiles: [], diff: "", lockOutput: "", notes: [], failed: false };
   const git = (args: string[], opts: Any = {}) => exec.getExecOutput("git", args, { cwd: workDir, silent: true, ignoreReturnCode: true, ...opts });
   const read = (p: string) => { try { return readFileSync(join(workDir, p), "utf8"); } catch { return null; } };
   const relToWs = (p: string) => (workdirRel && !workdirRel.startsWith("..") ? `${workdirRel}/${p}` : p);
@@ -357,6 +386,7 @@ export default async function run({ core, github, context, exec }: Ctx, deps: De
     if (!existsSync(join(workDir, ".git")) && (await git(["rev-parse", "--git-dir"])).exitCode !== 0) {
       throw new Error(`working-directory ${workDir} is not a git work tree`);
     }
+    method = r.method = pinMethod(env.PIN_METHOD, pinOn, lockOn);
     before = new Set(parsePorcelain((await git(["status", "--porcelain=v1", "-z", "-uall"])).stdout).map((e) => e.path));
 
     // ── 1. gha-fix (reusable calls + action files) ──────────────────────────────────────────────────────────
@@ -397,7 +427,7 @@ export default async function run({ core, github, context, exec }: Ctx, deps: De
           for (const [f, orig] of snap) {
             const now = read(f);
             if (now === null || now === orig) continue;
-            const owned = lockOn && isWorkflowFile(f) && (lockWorkflows.length === 0 || lockWorkflows.includes(f));
+            const owned = method === "lockfile" && lockOn && isWorkflowFile(f) && (lockWorkflows.length === 0 || lockWorkflows.includes(f));
             const m = mergePins(orig, now, owned, isActionFile(f) ? "action" : "workflow");
             if (m.warning) { core.warning(`${f}: ${m.warning}`); r.notes.push(`\`${f}\`: ${m.warning}`); }
             if (m.dropped) r.notes.push(`\`${f}\`: ${m.dropped} step-level pin(s) left to the lockfile`);
@@ -420,7 +450,7 @@ export default async function run({ core, github, context, exec }: Ctx, deps: De
       const pre = snapWf();
       try {
         const bin = await deps.install((env.ACTIONS_LOCK_VERSION || "v0.5.1").trim(), process.arch, join(tmp, "gh-actions-lock"));
-        const args = lockArgs(mode, lockWorkflows, ignoreLocal);
+        const args = lockArgs(mode, lockWorkflows, ignoreLocal, method === "inline");
         const res = await exec.getExecOutput(bin, args, { cwd: workDir, ignoreReturnCode: true, env: toolEnv(process.env, "GH_TOKEN", token) });
         r.lockOutput = `$ gh-actions-lock ${args.join(" ")}\n${res.stdout}${res.stderr}`.trim();
         if (mode === "verify") {
@@ -490,6 +520,7 @@ export default async function run({ core, github, context, exec }: Ctx, deps: De
     core.setOutput("changed-files", r.changedFiles.join(","));
     core.setOutput("lockfile-result", r.lockfile);
     core.setOutput("pin-result", r.pin);
+    core.setOutput("pin-method", r.method);
     await core.summary.addRaw(renderSummary(r), true).write();
     if (errored) core.setFailed(`sha-pinning: ${r.notes.filter((n) => /error|exited|gh-actions-lock:/.test(n)).join("; ") || "a tool failed"}`);
     else if (r.failed) core.setFailed(`sha-pinning: ${r.changedFiles.length} file(s) not pinned / not locked${r.lockfile === "findings" ? " (actions.lock verify failed)" : ""} — see the job summary`);

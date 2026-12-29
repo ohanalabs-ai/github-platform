@@ -2,27 +2,37 @@
 //
 //   fixture(env FIXTURE_DIR?)  copy testdata/repo into a fresh one-commit git repo under RUNNER_TEMP (origin =
 //                              github-platform, which gh-actions-lock reads) → outputs dir, sha
-//   fixedProblems(wf, act, lockExists)  what is wrong with the fixture after `mode: fix` ([] = all good)
+//   fixedProblems(method, wf, act, lock)  what is wrong with the fixture after `mode: fix` ([] = all good)
 import { cpSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 
-export function fixedProblems(wf: string, act: string, lockExists: boolean): string[] {
+// `method` = the pin-method the fix ran with. `lock` = actions.lock's text (null = missing). Both methods must lock the
+// TRANSITIVE action of the remote composite (actions/attest inside actions/attest-build-provenance).
+export function fixedProblems(method: "inline" | "lockfile", wf: string, act: string, lock: string | null): string[] {
   const bad: string[] = [];
-  if (!lockExists) bad.push("no .github/workflows/actions.lock");
-  if (!/uses:\s*actions\/checkout@v4\.\d+\.\d+/.test(wf)) bad.push("actions/checkout@v4 not narrowed to an exact tag by the lockfile");
+  if (lock === null) bad.push("no .github/workflows/actions.lock");
+  else if (!/'actions\/attest@[^']+':/.test(lock)) bad.push("actions.lock does not lock the transitive actions/attest (inside actions/attest-build-provenance)");
+  if (method === "inline") {
+    if (!/uses:\s*actions\/checkout@[0-9a-f]{40}/.test(wf)) bad.push("actions/checkout not SHA-pinned inline");
+    if (!/uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}/.test(wf)) bad.push("actions/attest-build-provenance not SHA-pinned inline");
+  } else {
+    if (!/uses:\s*actions\/checkout@v4\.\d+\.\d+/.test(wf)) bad.push("actions/checkout@v4 not narrowed to an exact tag by the lockfile");
+    if (!/uses:\s*actions\/attest-build-provenance@v3\.\d+\.\d+/.test(wf)) bad.push("actions/attest-build-provenance@v3 not narrowed to an exact tag");
+  }
   if (/uses:\s*actions\/checkout@v4\s*$/m.test(wf)) bad.push("actions/checkout@v4 still floating");
   if (!/uses:\s*ohanalabs-ai\/github-platform\/\.github\/workflows\/vionix-cicd-setup\.yaml@[0-9a-f]{40}/.test(wf)) bad.push("reusable call not SHA-pinned");
   if (!/uses:\s*actions\/cache@[0-9a-f]{40}/.test(act)) bad.push("act/x/action.yaml actions/cache not SHA-pinned");
   return bad;
 }
 
-export function readFixed(dir: string): string[] {
+export function readFixed(dir: string, method: "inline" | "lockfile" = "inline"): string[] {
   const wf = readFileSync(join(dir, ".github/workflows/fixture.yaml"), "utf8");
   const act = readFileSync(join(dir, "act/x/action.yaml"), "utf8");
-  return fixedProblems(wf, act, existsSync(join(dir, ".github/workflows/actions.lock")));
+  const lockPath = join(dir, ".github/workflows/actions.lock");
+  return fixedProblems(method, wf, act, existsSync(lockPath) ? readFileSync(lockPath, "utf8") : null);
 }
 
 export async function fixture({ core, exec }: { core: Any; exec: Any }): Promise<{ dir: string; sha: string }> {
