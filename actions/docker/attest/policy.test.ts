@@ -32,6 +32,8 @@ test("pull_request: a same-repo PR with the switch signs with the PR key", () =>
   assert.equal(d.scope, "pull-request");
   assert.match(d.reason, /planeodev-pr-images/);
   assert.equal(decide({ ...pr, headRepository: "PlaneoDev/Voting" }).sign, true); // owner/name are case-insensitive
+  // the consolidated default: ONE role + key for planeodev and ohanalabs-ai
+  assert.equal(decide({ ...pr, vaultRole: "gha-pr-image-signer", transitKey: "github-pr-images", repository: "ohanalabs-ai/x", headRepository: "ohanalabs-ai/x" }).sign, true);
 });
 
 test("pull_request: a fork never signs, even with the switch", () => {
