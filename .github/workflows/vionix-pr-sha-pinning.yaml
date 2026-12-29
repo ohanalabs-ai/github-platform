@@ -41,6 +41,10 @@ on:
       github-actions-runner:
         type: string
         default: ubuntu-latest
+      pin-method:
+        description: "inline (our standard: every uses SHA-pinned inline + actions.lock --no-narrow) | lockfile"
+        type: string
+        default: inline
       lockfile:
         type: boolean
         default: true
@@ -127,6 +131,7 @@ jobs:
     with:
       github-actions-runner: ${{ inputs.github-actions-runner }}
       publish-patch: true
+      pin-method: ${{ inputs.pin-method }}
       lockfile: ${{ inputs.lockfile }}
       lockfile-workflows: ${{ inputs.lockfile-workflows }}
       ignore-local-actions: ${{ inputs.ignore-local-actions }}
@@ -162,7 +167,7 @@ jobs:
     steps:
       - name: 📦 helpers (this reusable's own commit)
         id: helpers
-        uses: actions/checkout@v5.0.0
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: ohanalabs-ai/github-platform
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
@@ -183,7 +188,7 @@ jobs:
 
       - name: 🔐 Vault login (GitHub OIDC, job_workflow_ref-bound role) + the App record
         id: vault
-        uses: hashicorp/vault-action@v4.0.0
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
         with:
           url: ${{ inputs.vault-url }}
           method: jwt
@@ -198,7 +203,7 @@ jobs:
 
       - name: 🔑 GitHub App token (this repo only; contents + workflows write)
         id: app
-        uses: actions/create-github-app-token@v3.2.0
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           app-id: ${{ steps.vault.outputs.APP_ID }}
           private-key: ${{ steps.vault.outputs.APP_PRIVATE_KEY }}
@@ -209,7 +214,7 @@ jobs:
 
       - name: 📥 download the patch (by artifact id)
         id: download
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           artifact-ids: ${{ inputs.selftest-artifact-id || needs.pinning.outputs.patch-artifact-id }}
           path: ${{ runner.temp }}/sha-pinning-download
@@ -229,7 +234,7 @@ jobs:
       - name: 📥 checkout the PR branch (head-ref)
         id: checkout
         if: ${{ env.SELFTEST != 'true' }}
-        uses: actions/checkout@v5.0.0
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.pinning.outputs.head-ref }}
           path: target

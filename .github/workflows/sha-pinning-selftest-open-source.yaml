@@ -1,13 +1,17 @@
 # 🧪 sha-pinning-selftest-open-source — the GENERAL baseline of sha-pinning (INTEGRATE-269): no network beyond github.com,
 # no external secret system, only `github.token`, inputs at their DEFAULTS (except where a fixture repo needs a path).
 #
-#   A. 🧪 fixture   testdata/repo → a fresh git repo under RUNNER_TEMP; composite verify (must FAIL, changed=true, tree
-#                   clean) → fix (actions.lock, `actions/checkout@v4` narrowed, reusable call + action.yaml SHA-pinned)
-#                   → commit → verify again (must PASS). Real tools: pinned gh-actions-lock binary, digest-pinned gha-fix.
+#   A. 🧪 fixture   ONE JOB PER pin-method (matrix inline | lockfile). testdata/repo → a fresh git repo under RUNNER_TEMP;
+#                   composite verify (must FAIL, changed=true, tree clean) → fix → commit → verify again (must PASS).
+#                   inline:   every `uses:` @<sha> inline + actions.lock under them (--no-narrow);
+#                   lockfile: `@v4` / `@v3` narrowed to exact tags + actions.lock.
+#                   BOTH: the reusable call + action.yaml SHA-pinned, and actions.lock locks actions/attest — the
+#                   TRANSITIVE action inside the remote composite actions/attest-build-provenance.
+#                   Real tools: pinned gh-actions-lock binary, digest-pinned gha-fix.
 #   B. 🩹 commit    the fixture's fix patch pushed with the commit composite to a LOCAL bare repo (file://, no token):
 #                   the bare branch tip has actions.lock + the pins; a wrong expected-sha is refused.
-#   C. 🐶 dogfood   this PR through github-pr-sha-pinning.yaml with defaults + the onboarded lockfile workflows +
-#                   publish-patch — NO secrets passed.
+#   C. 🐶 dogfood   this PR through github-pr-sha-pinning.yaml with defaults (pin-method inline = our standard) + the
+#                   onboarded lockfile workflows + publish-patch — NO secrets passed.
 name: 🧪 sha-pinning-selftest-open-source
 run-name: 🧪 sha-pinning open-source self-test (${{ github.event_name }} ${{ github.head_ref || github.ref_name }})
 
@@ -27,11 +31,15 @@ permissions:
 
 jobs:
   fixture:
-    name: 🧪 fixture (verify → fix → verify)
+    name: 🧪 fixture ${{ matrix.pin-method }} (verify → fix → verify)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pin-method: [inline, lockfile]
     steps:
-      - uses: actions/checkout@v5.0.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         id: checkout
         with:
           persist-credentials: false
@@ -49,6 +57,7 @@ jobs:
         continue-on-error: true
         uses: $/actions/github/dependencies/sha-pinning
         with:
+          pin-method: ${{ matrix.pin-method }}
           working-directory: ${{ steps.repo.outputs.dir }}
           pin-scope: all
 
@@ -78,6 +87,7 @@ jobs:
         uses: $/actions/github/dependencies/sha-pinning
         with:
           mode: fix
+          pin-method: ${{ matrix.pin-method }}
           working-directory: ${{ steps.repo.outputs.dir }}
           pin-scope: all
 
@@ -86,13 +96,16 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           DIR: ${{ steps.repo.outputs.dir }}
+          METHOD: ${{ matrix.pin-method }}
           CHANGED: ${{ steps.fix.outputs.changed }}
         with:
           script: |
             const { readFixed } = await import(`${process.env.GITHUB_WORKSPACE}/actions/github/dependencies/sha-pinning/selftest.ts`);
-            const bad = readFixed(process.env.DIR);
+            const bad = readFixed(process.env.DIR, process.env.METHOD);
             if (process.env.CHANGED !== 'true') bad.push(`changed=${process.env.CHANGED}`);
-            if (bad.length) core.setFailed(bad.join('\n')); else core.info('fix: lockfile + pins ✔');
+            const lock = (await import('node:fs')).readFileSync(`${process.env.DIR}/.github/workflows/actions.lock`, 'utf8');
+            core.info(`actions.lock:\n${lock}`);
+            if (bad.length) core.setFailed(bad.join('\n')); else core.info(`fix (${process.env.METHOD}): pins + actions.lock incl. transitive ✔`);
 
       - name: 💾 commit the fix
         id: commit
@@ -109,6 +122,7 @@ jobs:
         id: verify2
         uses: $/actions/github/dependencies/sha-pinning
         with:
+          pin-method: ${{ matrix.pin-method }}
           working-directory: ${{ steps.repo.outputs.dir }}
           pin-scope: all
 
@@ -117,7 +131,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           HELPERS: ${{ github.workspace }}/actions/github/run-summary
-          TITLE: 🧪 sha-pinning fixture (verify → fix → verify)
+          TITLE: 🧪 sha-pinning fixture ${{ matrix.pin-method }} (verify → fix → verify)
           JOB_STATUS: ${{ job.status }}
           STEP_OUTCOMES: |
             🏗️ fixture repo=${{ steps.repo.outcome }}
@@ -128,6 +142,7 @@ jobs:
             💾 commit=${{ steps.commit.outcome }}
             🔎 verify again (expected success)=${{ steps.verify2.outcome }}
           FACTS: |
+            Pin method=${{ matrix.pin-method }}
             verify#1 lockfile/pin=${{ steps.verify1.outputs.lockfile-result }} / ${{ steps.verify1.outputs.pin-result }}
             fix files=${{ steps.fix.outputs.changed-files }}
             verify#2 lockfile/pin=${{ steps.verify2.outputs.lockfile-result }} / ${{ steps.verify2.outputs.pin-result }}
@@ -141,7 +156,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5.0.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         id: checkout
         with:
           persist-credentials: false
@@ -205,12 +220,12 @@ jobs:
             const e = process.env;
             const show = async (spec) => (await exec.getExecOutput('git', ['--git-dir', e.BARE, ...spec], { silent: true, ignoreReturnCode: true }));
             const tip = (await show(['rev-parse', 'refs/heads/sha-pinning-target'])).stdout.trim();
-            const lock = await show(['cat-file', '-e', 'refs/heads/sha-pinning-target:.github/workflows/actions.lock']);
+            const lock = await show(['show', 'refs/heads/sha-pinning-target:.github/workflows/actions.lock']);
             const wf = (await show(['show', 'refs/heads/sha-pinning-target:.github/workflows/fixture.yaml'])).stdout;
             const act = (await show(['show', 'refs/heads/sha-pinning-target:act/x/action.yaml'])).stdout;
             const parent = (await show(['rev-parse', 'refs/heads/sha-pinning-target^'])).stdout.trim();
             const author = (await show(['log', '-1', '--format=%an', 'refs/heads/sha-pinning-target'])).stdout.trim();
-            const bad = fixedProblems(wf, act, lock.exitCode === 0);
+            const bad = fixedProblems('inline', wf, act, lock.exitCode === 0 ? lock.stdout : null);
             if (tip !== e.COMMIT) bad.push(`bare tip ${tip} != pushed commit ${e.COMMIT}`);
             if (parent !== e.BASE) bad.push(`the commit's parent ${parent} is not the base ${e.BASE}`);
             if (author !== 'github-actions[bot]') bad.push(`author ${author}`);
