@@ -189,12 +189,13 @@ on:
           The ref/release build job's identity for provenance: base64(JSON) of its GitHub OIDC claims
           (repository, ref, sha, workflow_ref, job_workflow_ref = THIS reusable, run_id, …) — never the
           token. Pass it with image_ref to docker-image-attest.yaml (mode provenance), which binds it
-          to its own token (same repository, commit, ref and run). Empty for PR builds and when the
-          caller did not grant `id-token: write`.
-        value: ${{ jobs.ref-build.outputs.build_identity || jobs.release-build.outputs.build_identity }}
+          to its own token (same repository, commit, ref and run). Same-repo PR builds emit it too
+          (for docker-scan-attest `sign-pull-requests`); empty for fork PRs and when the caller did not
+          grant `id-token: write`.
+        value: ${{ jobs.pr-build.outputs.build_identity || jobs.ref-build.outputs.build_identity || jobs.release-build.outputs.build_identity }}
       builder_id:
         description: The builder.id the provenance will carry (https://github.com/<this reusable>@<ref>). Empty when build_identity is.
-        value: ${{ jobs.ref-build.outputs.builder_id || jobs.release-build.outputs.builder_id }}
+        value: ${{ jobs.pr-build.outputs.builder_id || jobs.ref-build.outputs.builder_id || jobs.release-build.outputs.builder_id }}
 
 # Set of permissions needed by the workflow
 permissions:
@@ -253,6 +254,10 @@ jobs:
       image_base: ${{ steps.pr_digest.outputs.image_base }}
       image_digest: ${{ steps.pr_digest.outputs.digest }}
       image_ref: ${{ steps.pr_digest.outputs.digest && format('{0}@{1}', steps.pr_digest.outputs.image_base, steps.pr_digest.outputs.digest) || '' }}
+      # same-repo PRs only (a fork gets no OIDC token): lets a caller that set docker-scan-attest
+      # `sign-pull-requests: true` stamp the PR digest with the PR key (never trusted by admission)
+      build_identity: ${{ steps.build_identity.outputs.build-identity }}
+      builder_id: ${{ steps.build_identity.outputs.builder-id }}
     steps:
       - name: 🧹 Free disk space (inputs.free-disk-space)
         if: inputs.free-disk-space
@@ -447,6 +452,27 @@ jobs:
           fi
           echo "image_base=$IMAGE_BASE" >> "$GITHUB_OUTPUT"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      # AFTER the build (never in the Docker build context). Same-repo PRs only; a missing
+      # `id-token: write` is a warning and an empty output, never a build failure (identity.ts).
+      - name: Load the build-identity helper (this reusable's own commit)
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .docker-attest
+          sparse-checkout: actions/docker/attest
+          persist-credentials: false
+
+      - name: 🪪 build identity (PR — for docker-scan-attest sign-pull-requests)
+        id: build_identity
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.docker-attest/actions/docker/attest/identity.ts`);
+            await run({ core, exec, github, context });
 
       - name: Attest build provenance (PR)
         if: env.PUSH_ATTESTATIONS == 'true'
