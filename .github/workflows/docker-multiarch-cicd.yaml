@@ -26,6 +26,16 @@ on:
         required: false
         type: string
         default: ubuntu-latest
+      swap-size-gib:
+        description: >-
+          Opt-in: before the build (pr/ref/release builds), add a swapfile of this many GiB on the hosted runner. For
+          builds whose compiler peaks above the runner's RAM (symptom: the job loses its heartbeat, "The runner has
+          received a shutdown signal", or buildx fails with `error reading from server: EOF`): a release Rust build
+          such as Artifact Keeper's backend needs about 21 GiB RAM + swap on the 16 GB ubuntu-24.04 runner, so 20.
+          0 (default) adds nothing. Writes the swap and memory before the build to the run summary.
+        type: number
+        default: 0
+        required: false
       free-disk-space:
         description: >-
           Opt-in: before the build, delete the GitHub-hosted runner's preinstalled toolchains this pipeline never
@@ -259,6 +269,26 @@ jobs:
       build_identity: ${{ steps.build_identity.outputs.build-identity }}
       builder_id: ${{ steps.build_identity.outputs.builder-id }}
     steps:
+      - name: 💾 Add swap (inputs.swap-size-gib)
+        if: inputs.swap-size-gib > 0
+        shell: bash
+        env:
+          SWAP_GIB: ${{ inputs.swap-size-gib }}
+        run: |
+          set -euo pipefail
+          sudo fallocate -l "${SWAP_GIB}G" /vionix-swapfile
+          sudo chmod 600 /vionix-swapfile
+          sudo mkswap /vionix-swapfile > /dev/null
+          sudo swapon /vionix-swapfile
+          {
+            echo "### 💾 Swap"
+            echo "Added a ${SWAP_GIB} GiB swapfile."
+            echo '```'
+            swapon --show
+            free -m
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 🧹 Free disk space (inputs.free-disk-space)
         if: inputs.free-disk-space
         shell: bash
@@ -691,6 +721,26 @@ jobs:
       comment_enabled: ${{ steps.build_vars.outputs.comment_enabled }}
       image_suffix: ${{ steps.build_vars.outputs.image_suffix }}
     steps:
+      - name: 💾 Add swap (inputs.swap-size-gib)
+        if: inputs.swap-size-gib > 0
+        shell: bash
+        env:
+          SWAP_GIB: ${{ inputs.swap-size-gib }}
+        run: |
+          set -euo pipefail
+          sudo fallocate -l "${SWAP_GIB}G" /vionix-swapfile
+          sudo chmod 600 /vionix-swapfile
+          sudo mkswap /vionix-swapfile > /dev/null
+          sudo swapon /vionix-swapfile
+          {
+            echo "### 💾 Swap"
+            echo "Added a ${SWAP_GIB} GiB swapfile."
+            echo '```'
+            swapon --show
+            free -m
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 🧹 Free disk space (inputs.free-disk-space)
         if: inputs.free-disk-space
         shell: bash
@@ -961,6 +1011,26 @@ jobs:
       builder_id: ${{ steps.build_identity.outputs.builder-id }}
       report_title: SLSA verification (release build)
     steps:
+      - name: 💾 Add swap (inputs.swap-size-gib)
+        if: inputs.swap-size-gib > 0
+        shell: bash
+        env:
+          SWAP_GIB: ${{ inputs.swap-size-gib }}
+        run: |
+          set -euo pipefail
+          sudo fallocate -l "${SWAP_GIB}G" /vionix-swapfile
+          sudo chmod 600 /vionix-swapfile
+          sudo mkswap /vionix-swapfile > /dev/null
+          sudo swapon /vionix-swapfile
+          {
+            echo "### 💾 Swap"
+            echo "Added a ${SWAP_GIB} GiB swapfile."
+            echo '```'
+            swapon --show
+            free -m
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 🧹 Free disk space (inputs.free-disk-space)
         if: inputs.free-disk-space
         shell: bash
