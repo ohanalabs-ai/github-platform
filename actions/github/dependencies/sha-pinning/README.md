@@ -5,6 +5,18 @@ This composite action pins GitHub Actions dependencies with two tools. It is the
 is TypeScript run through `actions/github-script` (`sha-pinning.ts`, `autocommit.ts`, `selftest.ts`), with no npm dependencies.
 Its sibling composite [`commit/`](commit/action.yaml) applies a published patch and pushes it.
 
+## `pin-method`
+
+- **`inline`** (the default and our standard): gha-fix rewrites every `uses:` to `@<sha> # <ref>`. With
+  `lockfile: true`, gh-actions-lock then runs with `--no-narrow`, which keeps those SHAs and writes `actions.lock` under
+  them, transitive actions of remote composites included. `mergePins` is not used.
+- **`lockfile`**: gh-actions-lock narrows step `uses:` to exact tags and holds the commits in `actions.lock`. gha-fix
+  keeps only reusable-workflow calls and `action.y?ml` files (`mergePins`). This method needs `lockfile: true`.
+
+Any other value, `inline` with `pin: false`, and `lockfile` with `lockfile: false` are refused before a tool runs. The
+trade-offs and the probe evidence are in
+[`products/devsecops-github/capabilities/sha-pinning.md`](../../../../products/devsecops-github/capabilities/sha-pinning.md#choosing-pin-method).
+
 ## What each tool covers
 
 | | [gh-actions-lock](https://github.com/github/gh-actions-lock) `v0.5.1` | gha-fix (`ghcr.io/marcellodesales/github-actions-sha-pinning`) |
@@ -13,11 +25,11 @@ Its sibling composite [`commit/`](commit/action.yaml) applies a published patch 
 | What it owns | Step-level `uses:` in `.github/workflows/*.y?ml`. It narrows `@v4` to an exact tag and records the resolved commits, transitive ones included, in `.github/workflows/actions.lock`. | Reusable-workflow calls (`jobs.<id>.uses: o/r/.github/workflows/x.yaml@ref`, which the lockfile does not lock, upstream #179) and composite `action.y?ml` files (which the lockfile does not accept). It rewrites them to `@<sha> # <ref>`. |
 | What it does not cover | Composite `action.yaml` files and reusable calls. Local `./…` actions are skipped by `--ignore-local-actions`. This flag is required in our repos, because the `./.x/actions/…` sparse-checkout composites cannot be followed. | Nothing is excluded, but see the division of labour below. |
 
-### Division of labour (`mergePins`)
+### Division of labour (`mergePins`, `pin-method: lockfile` only)
 
 The order is: gha-fix, then `mergePins`, then gh-actions-lock (fix mode) or `gh-actions-lock --verify` (verify mode).
 
-When `lockfile: true`, a workflow file's step `uses:` lines belong to the lockfile. From gha-fix's rewrite, only the
+With `pin-method: lockfile`, a workflow file's step `uses:` lines belong to the lockfile. From gha-fix's rewrite, only the
 changed lines whose `uses:` value contains `/.github/workflows/` (reusable calls) are kept. Every line of an
 `action.y?ml` file is kept. If gha-fix changes a file's line count, the original file is kept and a warning is
 printed. With `lockfile-workflows` set, only the listed workflows are lock-owned, and gha-fix's output is kept whole
@@ -38,7 +50,7 @@ discards that tool's edits. Any file the tools produce that is not a workflow, a
 reverted. Every run writes a summary table with the lockfile and pin results, the files, and the next step.
 
 Outputs: `changed` (`true`/`false`), `diff-file` (a binary-safe patch that `git apply --index` accepts on a clean checkout of the same commit, `actions.lock` included), `changed-files` (comma list), `lockfile-result` and `pin-result`
-(each one of `ok`, `findings`, `error` or `skipped`). The inputs are listed in [`action.yaml`](action.yaml).
+(each one of `ok`, `findings`, `error` or `skipped`), and `pin-method`. The inputs are listed in [`action.yaml`](action.yaml).
 
 `pin-scope: pr-changed-files` (the default) gets the PR's files from `pulls.listFiles` (paginated) and keeps only
 root workflow files and `**/action.y?ml` files. Removed files and ignored directories are dropped. Outside a
@@ -156,24 +168,31 @@ is not affected.
 ## Running it locally
 
 ```sh
-gh actions-lock --ignore-local-actions             # fix: rewrites the workflows + writes .github/workflows/actions.lock
-gh actions-lock --verify --ignore-local-actions    # verify
+# pin-method inline: SHA-pin every uses inline, then lock under the SHAs
 docker run --rm -v "$PWD:$PWD" -w "$PWD" -e GITHUB_TOKEN -v /dev/null:/etc/gha-fix/gha-fix.yaml:ro \
   <pin-image> -c /etc/gha-fix/gha-fix.yaml pin --strict-pinning-202508
+gh actions-lock --ignore-local-actions --no-narrow
+# pin-method lockfile: exact tags + actions.lock
+gh actions-lock --ignore-local-actions
+# verify (either method)
+gh actions-lock --verify --ignore-local-actions
 ```
 
 ## Tests
 
 - `sha-pinning.test.ts` and `autocommit.test.ts` (node:test, run by `actions-typescript-selftest.yaml`) cover the
   pure functions. They also include:
-  - a full verify → fix → verify cycle against a real git repository built from `testdata/repo/`, with fake tools;
+  - a full verify → fix → verify cycle for each `pin-method` against a real git repository built from
+    `testdata/repo/`, with fake tools (inline asserts `--no-narrow` and that the inline SHA survives the lock run);
+  - the refusal of an invalid `pin-method` before any tool runs;
   - a check that the published patch applies to a clean clone;
   - real commit-composite runs against a local `file://` bare remote: a push, a refused moved HEAD, an odd branch, a
     missing https token and a foreign path;
   - a check that the token never appears on argv.
 - [`sha-pinning-selftest-open-source.yaml`](../../../../.github/workflows/sha-pinning-selftest-open-source.yaml) is the
   general baseline. It uses only `github.token` and default inputs, with no other network or secret system. It runs:
-  - the fixture verify → fix → verify with the real tools;
+  - the fixture verify → fix → verify with the real tools, once per `pin-method` (a matrix). Both runs must lock the
+    transitive `actions/attest` of the remote composite `actions/attest-build-provenance`;
   - the commit composite pushing to a local bare repository;
   - the dogfood: this repository's PR through the reusable with `publish-patch`.
 - [`sha-pinning-selftest-enterprise.yaml`](../../../../.github/workflows/sha-pinning-selftest-enterprise.yaml)
