@@ -230,6 +230,15 @@ on:
         required: false
         type: boolean
         default: true
+      attest-pull-requests:
+        description: >-
+          true (default — today's behaviour): PR builds are attested too (GitHub provenance + SBOM, or the cosign keyless
+          path) and the 🔏 Build attestation report verifies them. false: PR builds skip every attestation step; the
+          report on a PR then says "❕ not attested — attest-pull-requests: false" and never fails. Merge (ref-build) and
+          release builds are attested either way. The attestation steps take seconds, not minutes.
+        required: false
+        type: boolean
+        default: true
       scan:
         description: >-
           Opt-in image scan after the build (see the header): none (default — builds only, today's behaviour) |
@@ -409,10 +418,12 @@ jobs:
       build_identity: ${{ steps.build_identity.outputs.build-identity }}
       builder_id: ${{ steps.build_identity.outputs.builder-id }}
       # 🔏 build attestation: what actions/attest-build-provenance / attest-sbom reported (displayed by slsa-report;
-      # the level never comes from these — slsa-report re-verifies). attest-sbom v1.4.1 reports no attestation id/url.
+      # the level never comes from these — slsa-report re-verifies). Same names on ref-build and release-build.
       provenance_attestation_id: ${{ steps.attest_provenance_pr.outputs.attestation-id }}
       provenance_attestation_url: ${{ steps.attest_provenance_pr.outputs.attestation-url }}
       provenance_bundle_path: ${{ steps.attest_provenance_pr.outputs.bundle-path }}
+      sbom_attestation_id: ${{ steps.attest_sbom_pr.outputs.attestation-id }}
+      sbom_attestation_url: ${{ steps.attest_sbom_pr.outputs.attestation-url }}
       sbom_bundle_path: ${{ steps.attest_sbom_pr.outputs.bundle-path }}
     steps:
       - name: 💾 Add swap (inputs.swap-size-gib)
@@ -651,9 +662,10 @@ jobs:
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.docker-attest/actions/docker/attest/identity.ts`);
             await run({ core, exec, github, context });
 
+      # attest-pull-requests: false skips every attestation step of a PR build (provenance, SBOM, cosign).
       - name: Attest build provenance (PR)
         id: attest_provenance_pr
-        if: env.PUSH_ATTESTATIONS == 'true'
+        if: env.PUSH_ATTESTATIONS == 'true' && inputs.attest-pull-requests
         uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
         with:
           subject-name: ${{ steps.pr_digest.outputs.image_base }}
@@ -662,17 +674,17 @@ jobs:
           show-summary: true
 
       - name: Generate SBOM (PR)
-        if: env.PUSH_ATTESTATIONS == 'true'
+        if: env.PUSH_ATTESTATIONS == 'true' && inputs.attest-pull-requests
         id: sbom_pr
-        uses: anchore/sbom-action@v0.17.3
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
         with:
           image: ${{ steps.pr_digest.outputs.image_base }}@${{ steps.pr_digest.outputs.digest }}
           output-file: sbom-pr.spdx.json
 
       - name: Attest SBOM (PR)
         id: attest_sbom_pr
-        if: env.PUSH_ATTESTATIONS == 'true'
-        uses: actions/attest-sbom@5026d3663739160db546203eeaffa6aa1c51a4d6 # v1.4.1
+        if: env.PUSH_ATTESTATIONS == 'true' && inputs.attest-pull-requests
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ steps.pr_digest.outputs.image_base }}
           subject-digest: ${{ steps.pr_digest.outputs.digest }}
@@ -681,19 +693,19 @@ jobs:
           show-summary: true
 
       - name: Install cosign (private repo → Sigstore keyless provenance)
-        if: env.ATTEST_MODE == 'cosign'
+        if: env.ATTEST_MODE == 'cosign' && inputs.attest-pull-requests
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       - name: Generate SBOM for cosign attestation
-        if: env.ATTEST_MODE == 'cosign'
-        uses: anchore/sbom-action@v0.17.3
+        if: env.ATTEST_MODE == 'cosign' && inputs.attest-pull-requests
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
         with:
           image: ${{ steps.pr_digest.outputs.image_base }}@${{ steps.pr_digest.outputs.digest }}
           output-file: sbom-pr-cosign.spdx.json
           upload-artifact: false
 
       - name: Sign + attest SLSA provenance with cosign (keyless)
-        if: env.ATTEST_MODE == 'cosign'
+        if: env.ATTEST_MODE == 'cosign' && inputs.attest-pull-requests
         shell: bash
         env:
           SUBJECT: ${{ steps.pr_digest.outputs.image_base }}@${{ steps.pr_digest.outputs.digest }}
@@ -869,6 +881,13 @@ jobs:
       pr_number: ${{ steps.build_vars.outputs.pr_number }}
       comment_enabled: ${{ steps.build_vars.outputs.comment_enabled }}
       image_suffix: ${{ steps.build_vars.outputs.image_suffix }}
+      # 🔏 build attestation (same names as pr-build): displayed by slsa-report, never trusted for the level
+      provenance_attestation_id: ${{ steps.attest_provenance_ref.outputs.attestation-id }}
+      provenance_attestation_url: ${{ steps.attest_provenance_ref.outputs.attestation-url }}
+      provenance_bundle_path: ${{ steps.attest_provenance_ref.outputs.bundle-path }}
+      sbom_attestation_id: ${{ steps.attest_sbom_ref.outputs.attestation-id }}
+      sbom_attestation_url: ${{ steps.attest_sbom_ref.outputs.attestation-url }}
+      sbom_bundle_path: ${{ steps.attest_sbom_ref.outputs.bundle-path }}
     steps:
       - name: 💾 Add swap (inputs.swap-size-gib)
         if: inputs.swap-size-gib > 0
@@ -1019,7 +1038,7 @@ jobs:
             echo "- PR number: ${{ steps.build_vars.outputs.pr_number || 'n/a' }}";
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build and attest by ref
+      - name: 🏗️ Build by ref
         id: ref_build
         uses: ohanalabs-ai/actions/docker/ref-build@main
         with:
@@ -1034,8 +1053,40 @@ jobs:
           image-description: ${{ steps.build_vars.outputs.image_description }}
           tags: |
             ${{ steps.build_vars.outputs.image_tag }}
-          push-attestations: ${{ env.PUSH_ATTESTATIONS }}
+          push-attestations: "false"
           sbom-file: sbom-ref.spdx.json
+
+      # 🔏 Attestations run HERE, not inside the composite (push-attestations "false" above only skips its three
+      # attestation steps — it has no other effect in ohanalabs-ai/actions/docker/ref-build): the job can then expose the
+      # attestation page URLs to slsa-report. Same gate as before (env.PUSH_ATTESTATIONS), same subject (the
+      # composite's image-base + digest), the same SBOM (anchore/sbom-action, same file name).
+      - name: 🔏 Attest build provenance (ref)
+        id: attest_provenance_ref
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
+        with:
+          subject-name: ${{ steps.ref_build.outputs.image-base }}
+          subject-digest: ${{ steps.ref_build.outputs.digest }}
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
+
+      - name: 🧾 Generate SBOM (ref)
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
+        with:
+          image: ${{ steps.ref_build.outputs.image-base }}@${{ steps.ref_build.outputs.digest }}
+          output-file: sbom-ref.spdx.json
+
+      - name: 🔏 Attest SBOM (ref)
+        id: attest_sbom_ref
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ steps.ref_build.outputs.image-base }}
+          subject-digest: ${{ steps.ref_build.outputs.digest }}
+          sbom-path: sbom-ref.spdx.json
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
 
       # AFTER the build: the helper checkout sits in the workspace and must never be part of the
       # Docker build context (a `COPY . .` would ship it in the image).
@@ -1062,7 +1113,7 @@ jobs:
 
       - name: Generate SBOM for cosign attestation
         if: env.ATTEST_MODE == 'cosign'
-        uses: anchore/sbom-action@v0.17.3
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
         with:
           image: ${{ steps.ref_build.outputs.image-base }}@${{ steps.ref_build.outputs.digest }}
           output-file: sbom-ref-cosign.spdx.json
@@ -1159,6 +1210,13 @@ jobs:
       build_identity: ${{ steps.build_identity.outputs.build-identity }}
       builder_id: ${{ steps.build_identity.outputs.builder-id }}
       report_title: SLSA verification (release build)
+      # 🔏 build attestation (same names as pr-build): displayed by slsa-report, never trusted for the level
+      provenance_attestation_id: ${{ steps.attest_provenance_release.outputs.attestation-id }}
+      provenance_attestation_url: ${{ steps.attest_provenance_release.outputs.attestation-url }}
+      provenance_bundle_path: ${{ steps.attest_provenance_release.outputs.bundle-path }}
+      sbom_attestation_id: ${{ steps.attest_sbom_release.outputs.attestation-id }}
+      sbom_attestation_url: ${{ steps.attest_sbom_release.outputs.attestation-url }}
+      sbom_bundle_path: ${{ steps.attest_sbom_release.outputs.bundle-path }}
     steps:
       - name: 💾 Add swap (inputs.swap-size-gib)
         if: inputs.swap-size-gib > 0
@@ -1267,7 +1325,7 @@ jobs:
           echo "ghcr_image_base=${BASE}" >> $GITHUB_OUTPUT
           echo "dockerhub_repo=${DH_REPO}" >> $GITHUB_OUTPUT
 
-      - name: Build and attest for release tag
+      - name: 🏗️ Build for release tag
         id: release_ref_build
         uses: ohanalabs-ai/actions/docker/ref-build@main
         with:
@@ -1282,9 +1340,41 @@ jobs:
           image-description: Release build for tag ${{ steps.vars.outputs.tag }}
           tags: |
             ${{ steps.vars.outputs.ghcr_image_base }}:${{ steps.vars.outputs.tag }}
-          push-attestations: ${{ env.PUSH_ATTESTATIONS }}
+          push-attestations: "false"
           sbom-file: sbom-tag.spdx.json
           push-latest: true
+
+      # 🔏 Attestations run HERE, not inside the composite (push-attestations "false" above only skips its three
+      # attestation steps — it has no other effect in ohanalabs-ai/actions/docker/ref-build): the job can then expose the
+      # attestation page URLs to slsa-report. Same gate as before (env.PUSH_ATTESTATIONS), same subject (the
+      # composite's image-base + digest), the same SBOM (anchore/sbom-action, same file name).
+      - name: 🔏 Attest build provenance (release)
+        id: attest_provenance_release
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
+        with:
+          subject-name: ${{ steps.release_ref_build.outputs.image-base }}
+          subject-digest: ${{ steps.release_ref_build.outputs.digest }}
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
+
+      - name: 🧾 Generate SBOM (release)
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
+        with:
+          image: ${{ steps.release_ref_build.outputs.image-base }}@${{ steps.release_ref_build.outputs.digest }}
+          output-file: sbom-tag.spdx.json
+
+      - name: 🔏 Attest SBOM (release)
+        id: attest_sbom_release
+        if: env.PUSH_ATTESTATIONS == 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ steps.release_ref_build.outputs.image-base }}
+          subject-digest: ${{ steps.release_ref_build.outputs.digest }}
+          sbom-path: sbom-tag.spdx.json
+          push-to-registry: ${{ env.PUSH_ATTESTATIONS }}
+          show-summary: true
 
       # AFTER the build: the helper checkout sits in the workspace and must never be part of the
       # Docker build context (a `COPY . .` would ship it in the image).
@@ -1311,7 +1401,7 @@ jobs:
 
       - name: Generate SBOM for cosign attestation
         if: env.ATTEST_MODE == 'cosign'
-        uses: anchore/sbom-action@v0.17.3
+        uses: anchore/sbom-action@f5e124a5e5e1d497a692818ae907d3c45829d033 # v0.17.3
         with:
           image: ${{ steps.release_ref_build.outputs.image-base }}@${{ steps.release_ref_build.outputs.digest }}
           output-file: sbom-tag-cosign.spdx.json
@@ -1513,7 +1603,8 @@ jobs:
   # DETECTED SLSA Build Level from the verified certificate claims only. Outcomes (unchanged): ✅ verified · ❕ not
   # attested (attestation-mode none / private repo / fork PR — informational) · ❌ an expected attestation does not
   # verify (fails the job: fail-on-unverified). The `# 🔏 Build attestation` section goes to the job summary, into the
-  # image's ONE sticky `<!-- docker-meta… -->` comment (the PR, or the merged PR on its ref build; never on a fork PR)
+  # image's ONE sticky `<!-- docker-meta… -->` comment (the PR, or the merged PR on its ref build — on `push` found by
+  # the merge commit; never on a fork PR)
   # and, for a verified release, into the release notes. The optional slsa-framework attester is a SEPARATE reusable (slsa-attester.yaml) a caller adds as its own job.
   slsa-report:
     name: 🛡️ slsa
@@ -1593,6 +1684,8 @@ jobs:
           PUBLIC_KEY: ${{ inputs.public-key }}
           # pr-build's sticky-comment marker uses the raw input; ref-build's uses its normalized image_suffix output
           PR_IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
+          # false → a PR build is reported "❕ not attested — attest-pull-requests: false" (never fails)
+          ATTEST_PULL_REQUESTS: ${{ inputs.attest-pull-requests }}
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.build-attestation/actions/docker/build-attestation/run.ts`);
@@ -1612,7 +1705,7 @@ jobs:
           SUBJECT: ${{ steps.report.outputs.subject }}
           VERIFIED: ${{ steps.report.outputs.verified }}
           # the `# 🔏 Build attestation` section (actions/docker/build-attestation)
-          SLSA_REPORT: ${{ steps.report.outputs.markdown }}
+          SLSA_REPORT: ${{ steps.report.outputs.summary_markdown }}
         with:
           script: |
             const { owner, repo } = context.repo;
