@@ -11,8 +11,13 @@
 #   3. `trivy sbom` on that SBOM
 #   4. report — the Vionix `actions/docker/sbom-reporter` format (Viasat/vionix,
 #      ohanalabs-ai/oahana-github docker-compose-devsecops-check-workflow.yaml `sbom` job): SBOM
-#      table + a vulnerability section, in the job summary and one sticky PR comment per image
-#   5. the POLICY GATE — this job fails when findings at or above `severity-threshold` exist.
+#      table + a vulnerability section with EVERY finding (also at `severity-threshold: NONE`), the Trivy
+#      and vulnerability-DB versions, the top fixes and — with `keeper-url` — links into Artifact Keeper,
+#      in the job summary and one sticky PR comment per image
+#   5. a cosign `vuln` predicate of the scan (vuln-predicate.json, uploaded in the same artifact: outputs
+#      `report-artifact` + `vuln-predicate-path`) for docker-image-attest.yaml `mode: vuln`
+#      (docker-scan-attest.yaml `attest-vuln: true`)
+#   6. the POLICY GATE — this job fails when findings at or above `severity-threshold` exist.
 #      Callers stay thin (needs + uses + with); they never parse the status.
 #
 # Every logic step is TypeScript run by actions/github-script (no npm dependencies, no Python/bash):
@@ -47,6 +52,17 @@ on:
         description: Post/refresh one sticky PR comment per image on pull_request runs
         type: boolean
         default: true
+      keeper-url:
+        description: >-
+          Optional Artifact Keeper web URL (https only, e.g. https://artifactkeeper.platform.planeo.dev): the report
+          gains links to Keeper's findings, scans and package search for this image. Anything but https is ignored
+          with a warning. Keeper shows data for the image only once it is stored in or proxied through a Keeper repository.
+        type: string
+        default: ""
+      keeper-repository:
+        description: Optional Keeper repository key; narrows the package-search link and adds a link to the repository.
+        type: string
+        default: ""
       github-actions-runner:
         type: string
         default: ubuntu-latest
@@ -65,6 +81,12 @@ on:
         value: ${{ jobs.scan.outputs.blocking-count }}
       image-digest:
         value: ${{ jobs.scan.outputs.digest }}
+      report-artifact:
+        description: Name of the uploaded artifact (SBOM, Trivy JSON, report, vuln predicate) — unique per image
+        value: ${{ jobs.scan.outputs.report-artifact }}
+      vuln-predicate-path:
+        description: Path of the cosign vuln predicate inside that artifact (input of docker-image-attest.yaml mode vuln)
+        value: ${{ jobs.scan.outputs.vuln-predicate-path }}
 
 permissions:
   contents: read
@@ -84,6 +106,8 @@ jobs:
       high-count: ${{ steps.report.outputs.high-count }}
       blocking-count: ${{ steps.report.outputs.blocking-count }}
       digest: ${{ steps.resolve.outputs.digest }}
+      report-artifact: ${{ steps.resolve.outputs.artifact || 'image-security-report' }}
+      vuln-predicate-path: ${{ steps.predicate.outputs.path }}
     env:
       IMAGE_IN: ${{ inputs.image }}
       THRESHOLD: ${{ inputs.severity-threshold }}
@@ -155,23 +179,49 @@ jobs:
           SBOM_ORIGIN: "${{ steps.sbom.outputs.origin }} · OS packages from ${{ steps.os.outputs.origin }}"
           OUT_MD: image-security-report.md
           OUT_META: image-security-meta.json  # machine-readable verdict (pr-security-synchronizer.yaml)
+          TRIVY_VERSION_JSON: trivy-version.json  # `trivy version --format json` (scan step); absent → "unknown"
+          KEEPER_URL: ${{ inputs.keeper-url }}
+          KEEPER_REPOSITORY: ${{ inputs.keeper-repository }}
+          ARTIFACT_NAME: ${{ steps.resolve.outputs.artifact || 'image-security-report' }}
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.image-security/actions/docker/image-security/report.ts`);
             await run({ core, exec, github, context });
 
-      - name: Upload SBOM, Trivy results and report
+      - name: Vuln predicate (cosign vuln/v1) for docker-image-attest mode vuln
+        id: predicate
+        if: steps.report.outcome == 'success'
+        env:
+          TRIVY_JSON: trivy.json
+          TRIVY_VERSION_JSON: trivy-version.json
+          SCAN_TIMES_JSON: scan-times.json
+          OUT_PREDICATE: vuln-predicate.json
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDER_ID: ${{ github.server_url }}/ohanalabs-ai/github-platform/.github/workflows/docker-image-security.yaml@${{ job.workflow_sha || github.job_workflow_sha }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.image-security/actions/docker/image-security/predicate.ts`);
+            await run({ core, exec, github, context });
+
+      - name: Upload SBOM, Trivy results, report and vuln predicate
         if: always() && steps.report.outcome != 'skipped'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: image-security-report  # one image per caller run (one caller file per service)
+          # unique per image (repo + digest): several scans in one run never collide. pr-security-synchronizer
+          # finds it by the `image-security-report` prefix
+          name: ${{ steps.resolve.outputs.artifact || 'image-security-report' }}
           path: |
             sbom.spdx.json
             trivy.json
             trivy-os.json
+            trivy-version.json
+            scan-times.json
             image-security-report.md
             image-security-meta.json
+            vuln-predicate.json
           retention-days: 30
 
       - name: Sticky PR comment

@@ -11,7 +11,7 @@
 //   🧪 PR stamp           — the same, on a same-repo pull_request, ONLY when the client set
 //                           sign-pull-requests; PR key github-pr-images (shared), which admission never trusts.
 //
-// env: NEEDS (toJSON(needs) of scan + attest), IMAGE, IMAGE_DIGEST (optional), BUILDER_ID, EVENT_NAME,
+// env: NEEDS (toJSON(needs) of scan + attest [+ attest-vuln]), IMAGE, IMAGE_DIGEST (optional), BUILDER_ID, EVENT_NAME,
 //      REF, SIGNING_REFS, SIGN_PULL_REQUESTS, HEAD_REPOSITORY, VISIBILITY (public|private|internal),
 //      THRESHOLD, REPO (owner/name)
 import { parseRefs, refMatches } from "../attest/policy.ts";
@@ -106,7 +106,12 @@ export function summaryMarkdown(c: Classification, needs: Needs, f: {
     `| 🔏 Planeo deploy stamp (scan + Vault attest) | ${st} | Planeo admission (\`<org>-approved-build\`) |`, "",
     "| Stage | Result | Facts |", "|---|---|---|",
     `| 🛡️ scan (docker-image-security) | ${icon(sc?.result)} ${sc?.result || "—"} | status ${sc?.outputs?.status || "—"}, critical ${sc?.outputs?.["critical-count"] ?? "—"}, high ${sc?.outputs?.["high-count"] ?? "—"}, threshold ${f.threshold || "NONE"} |`,
-    `| 🔏 attest (docker-image-attest) | ${icon(a?.result)} ${a?.result || "—"} | signed ${a?.outputs?.signed || "—"}, builder \`${a?.outputs?.["builder-id"] || f.builderId || "—"}\` |`, "",
+    `| 🔏 attest (docker-image-attest) | ${icon(a?.result)} ${a?.result || "—"} | signed ${a?.outputs?.signed || "—"}, builder \`${a?.outputs?.["builder-id"] || f.builderId || "—"}\` |`,
+    // only when the caller opted in (attest-vuln) — the job is skipped otherwise and the row stays out
+    ...(needs["attest-vuln"] && needs["attest-vuln"].result !== "skipped"
+      ? [`| 🧾 vuln attestation (docker-image-attest, mode vuln) | ${icon(needs["attest-vuln"].result)} ${needs["attest-vuln"].result || "—"} | signed ${needs["attest-vuln"].outputs?.signed || "—"} |`]
+      : []),
+    "",
     `Image: \`${f.image || "—"}\`${f.digest ? ` · digest \`${f.digest}\`` : ""}`,
   ];
   return out.join("\n");
