@@ -44,7 +44,7 @@ function fakeCore(jwt = SELF_JWT) {
     },
   };
 }
-function fakeExec(o: { version?: string; pub?: string } = {}) {
+function fakeExec(o: { version?: string; pub?: string; attestStderr?: string } = {}) {
   const calls: { args: string[]; keyFile?: string }[] = [];
   const rec = (args: string[]) => {
     const c: { args: string[]; keyFile?: string } = { args };
@@ -59,6 +59,7 @@ function fakeExec(o: { version?: string; pub?: string } = {}) {
         rec(args);
         if (args[0] === "version") return { exitCode: 0, stdout: o.version ?? '{"gitVersion":"v3.1.3"}', stderr: "" };
         if (args[0] === "public-key") return { exitCode: 0, stdout: o.pub ?? VAULT_PEM, stderr: "" };
+        if (args[0] === "attest" && o.attestStderr) return { exitCode: 0, stdout: "", stderr: o.attestStderr };
         return { exitCode: 0, stdout: "", stderr: "" };
       },
     },
@@ -230,4 +231,14 @@ test("sign (defence in depth): a PR without the switch, from a fork, or with the
     assert.match(c.failed(), /refusing to sign|pr-images key/, JSON.stringify(extra));
     assert.ok(!x.calls.some((cl) => cl.args[0] === "sign"), JSON.stringify(extra));
   }
+});
+
+test("sign: the provenance attestation's tlog index becomes the tlog-index output (empty for tlog none)", async () => {
+  const c = fakeCore();
+  await withEnv({ ...SIGN_ENV, TLOG: "public", REPO_VISIBILITY: "public" }, () => signRun({ core: c.core, exec: fakeExec({ attestStderr: "tlog entry created with index: 4711\n" }).exec } as never));
+  assert.equal(c.failed(), "");
+  assert.equal(c.out["tlog-index"], "4711");
+  const d = fakeCore();
+  await withEnv(SIGN_ENV, () => signRun({ core: d.core, exec: fakeExec({ attestStderr: "tlog entry created with index: 9\n" }).exec } as never));
+  assert.equal(d.out["tlog-index"], "");
 });

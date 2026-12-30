@@ -132,6 +132,9 @@ outputs:
   sbom-attested:
     description: "true when an SPDX SBOM attestation was made (and verified in the round trip)"
     value: ${{ steps.sign.outputs.sbom-attested || 'false' }}
+  tlog-index:
+    description: "mode provenance, tlog public / private: the slsaprovenance1 attestation's transparency-log index, else empty"
+    value: ${{ steps.sign.outputs.tlog-index }}
 runs:
   using: composite
   steps:

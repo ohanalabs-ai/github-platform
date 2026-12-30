@@ -30,6 +30,7 @@ import { buildProvenance, claimsFrom, decodeJwtClaims } from "./provenance.ts";
 import { bindProblems, decodeIdentity } from "./identity.ts";
 import { admissionCue, cosignMajor, cosignVersionProblem, decide, decideTlog, isPullRequest, refsRegexFor, signFlags, verifyFlags, type Tlog } from "./policy.ts";
 import { loadPublicKey, sameKey } from "../../build/signer/vault-transit/keys.ts";
+import { tlogIndex } from "../../build/signer/vault-transit/policy.ts";
 import type { Ctx } from "./types.ts";
 
 function revokeSelf(addr: string, token: string, caFile: string): Promise<number> {
@@ -106,10 +107,13 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
     if (pinned && !sameKey(pinned, pub)) throw new Error(`the pinned public key does not match ${keyRef} — refusing to sign with a key the verifier will not accept`);
 
     let sbomAttested = false;
+    let logIndex = "";
     core.info(`🔏 cosign v${major || "?"}: ${mode} attestation for ${subject} with ${keyRef} (tlog ${tlog})`);
     if (mode === "provenance") {
       await exec.exec("cosign", ["sign", ...sf, "--recursive", "--key", keyRef, subject], { env });
-      await exec.exec("cosign", ["attest", ...sf, "--key", keyRef, "--type", "slsaprovenance1", "--predicate", predicateFile, subject], { env });
+      // the provenance attestation's own log entry (tlog public / private) — what the build-attestation report links
+      const att = await exec.getExecOutput("cosign", ["attest", ...sf, "--key", keyRef, "--type", "slsaprovenance1", "--predicate", predicateFile, subject], { env });
+      logIndex = tlog === "none" ? "" : tlogIndex(`${att.stdout}\n${att.stderr}`);
       if (sbom && existsSync(sbom)) {
         await exec.exec("cosign", ["attest", ...sf, "--key", keyRef, "--type", "spdxjson", "--predicate", sbom, subject], { env });
         sbomAttested = true;
@@ -138,6 +142,7 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
     core.setOutput("builder-id", builder);
     core.setOutput("provenance-file", mode === "provenance" ? predicateFile : "");
     core.setOutput("sbom-attested", String(sbomAttested));
+    core.setOutput("tlog-index", logIndex);
     await core.summary.addRaw([
       `### 🔏 Vault Transit ${mode === "provenance" ? "signature + SLSA provenance" : "vulnerability attestation"}`,
       "",

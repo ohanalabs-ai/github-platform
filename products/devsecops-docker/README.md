@@ -53,8 +53,11 @@ Always reference `@main` — this is an internal, org-owned workflow repo, so ca
 | `dockerhub-registry-token` | *(none)* | Optional Docker Hub token, for mirroring a release build — pass as `${{ secrets.DOCKERHUB_TOKEN }}` from the caller |
 | `attestation-mode` | `auto` | How the image gets verifiable provenance **in the build**: `auto` (public repo → GitHub attestations; private repo → `none` — sign with the org's key in a following [`docker-image-attest.yaml`](#sign-with-the-orgs-key-build--scan--attest) job), `github`, `cosign` (**explicit opt-in only: keyless Sigstore writes the private repo's name, workflow and digests to the PUBLIC Rekor log**), `none` |
 | `push-attestations` | `"false"` | Legacy override: `"true"` forces GitHub attestations regardless of visibility (only works where GitHub Artifact Attestations exist) |
-| `slsa-build-level` | *(none)* | Target SLSA build level for provenance generation |
-| `slsa-signer-workflow` | *(none)* | Reusable workflow identity used to verify artifact attestations with `gh attestation verify` |
+| `slsa-build-level` | `"2"` | The DECLARED SLSA Build level (1, 2 or 3). The [🔏 Build attestation](#-build-attestation) report prints it next to the level it detects and says so when they differ |
+| `slsa-signer-workflow` | `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml` | Reusable workflow identity used to verify artifact attestations with `gh attestation verify` (and the cosign keyless identity) |
+| `trusted-signer-workflows` | `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml` | Allow-list (comma/newline) of reusable workflows whose Build Signer URI can make the **detected** level L3 |
+| `slsa-attester` | `false` | Experimental: add the [`slsa-attester`](#-slsa-attester-experimental-off-by-default) job (slsa-framework attester v0.1.x) |
+| `slsa-attester-watch-jobs` | `""` | `slsa-attester`: the job names it waits for (empty = every job of the run — read the deadlock note first) |
 
 Use `secrets: inherit` in the caller (as in the example above) rather than declaring individual secrets — this workflow reads whatever registry/signing secrets it needs from the caller's own repo/environment secrets at the names it expects.
 
@@ -102,7 +105,102 @@ goes red there (shift-left). An empty `image_ref` (closed PR) is handled by the 
 - **🧱 ref-build** — builds on every push to the default branch (floating `:main` + immutable `:main-<sha7>` tags).
 - **🏷️ release** — builds and publishes a release on a `v*` tag push, optionally mirroring to Docker Hub.
 - **📝 github-release** — updates the GitHub Release notes with the verified image/digest/attestation details.
-- **🛡️ slsa** — verifies the build's provenance with [`ohanalabs-ai/actions/docker/slsa-report`](https://github.com/ohanalabs-ai/actions/tree/main/docker/slsa-report) and reports which mechanism attested the digest. Outcomes: ✅ **verified** (`github` or `cosign`) · ❕ **not attested — informational** (`attestation-mode: none`, or a private repo on the old GitHub-only path) · ❌ **verification failed** (an attestation exists but does not match the signer — the only red case).
+- **🛡️ slsa** (job id `slsa-report`) — the [🔏 Build attestation](#-build-attestation) report ([`actions/docker/build-attestation`](../../actions/docker/build-attestation/README.md), TypeScript; it replaced the deprecated bash action `ohanalabs-ai/actions/docker/slsa-report@main`). Runs for PR, ref and release builds, re-verifies the digest itself and reports which mechanism attested it. Outcomes (unchanged): ✅ **verified** (`github` or `cosign`) · ❕ **not attested — informational** (`attestation-mode: none`, a private repo on the GitHub-only path, a fork PR) · ❌ **verification failed** (an attestation was expected but does not verify — the only red case). Job outputs: `level`, `status`, `verified`.
+- **🧾 slsa-attester** — optional, off by default; see below.
+
+### 🔏 Build attestation
+
+One markdown section, `# 🔏 Build attestation`, in the job summary of every run, inside the image's ONE sticky PR comment
+(the `<!-- docker-meta… -->` comment `pr-build` writes; the merged PR's ref build updates the same comment; never on a
+fork PR) and, for a verified release, in the release notes. It shows, per attestation that VERIFIED in the report job:
+the GitHub attestation page (provenance — from `actions/attest-build-provenance`'s own `attestation-url` output; the
+`ref-build` / `release-build` composite and `attest-sbom` v1.4.1 report none, so those rows say so), the predicate type,
+the public-ledger record (`https://search.sigstore.dev/?logIndex=<N>` only when the bundle's log id is the public-good
+Rekor; an unknown log prints the index and "private log — no public link"; no entry → "no transparency-log entry
+available"), the digest, image, commit, workflow file @ ref, build signer, trigger, runner environment, run and source
+visibility (all from the verified certificate), the Vault Transit deploy stamp when `scan: scan-attest` ran (its
+`tlog-index`), and copy-paste verify commands (`gh attestation verify`, `cosign verify`, `rekor-cli get`).
+
+**Detected SLSA Build Level** — computed only from the verified certificate claims, never from the predicate:
+
+| Level | When |
+|---|---|
+| L0 | no attestation verifies |
+| L1 | verifies, but `runnerEnvironment` is not `github-hosted` (or absent — a cosign-only verification never carries it) |
+| L2 | verifies on a GitHub-hosted runner, but the Build Signer is not on `trusted-signer-workflows`, or is the caller's own workflow |
+| L3 | verifies on a GitHub-hosted runner AND the Build Signer URI starts with `https://github.com/<allow-listed path>@` AND it is a different workflow file than the Build Config URI |
+
+The declared `slsa-build-level` is printed next to it. Detected from certificate claims; this is not a SLSA certification.
+Report digests, never tags: a tag can move to an unsigned image (a real case: a `main-<sha7>` tag pointed at an unsigned
+digest while the stamp signed another one — see `ref-build-on-merge`).
+
+Sample, rendered from the synthetic fixture `actions/docker/build-attestation/fixtures/gh-attestation-verify.synthetic.json`
+(made-up digest; certificate fields of a real public PR build):
+
+<details><summary>sample <code># 🔏 Build attestation</code> section</summary>
+
+#### 🔏 Build attestation (sample)
+
+**Status:** ✅ verified (github)
+
+**Detected SLSA Build Level:** L3 — verified on a GitHub-hosted runner; signed by the allow-listed reusable workflow `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml`, distinct from the caller's workflow.
+
+**Declared SLSA Build Level:** L2 — **differs from the detected level L3**.
+
+> Detected from certificate claims; this is not a SLSA certification.
+
+| | |
+|---|---|
+| Image | [ghcr.io/planeodev/docker-voting-app-example/result/pr/14](https://github.com/orgs/planeodev/packages/container/package/docker-voting-app-example%2Fresult%2Fpr%2F14) |
+| Digest | `sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e` |
+| Commit | [`562f687`](https://github.com/planeodev/docker-voting-app-example/commit/562f687c079a054d19904abbe939d451eecc6252) |
+| Workflow file @ ref | `https://github.com/planeodev/docker-voting-app-example/.github/workflows/docker-multiarch-cicd-result.yaml@refs/pull/14/merge` |
+| Build signer | `https://github.com/ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7` @ `fda4c411829a10e7a36b87cbe4452ea61f3293a7` |
+| Trigger | `pull_request` |
+| Runner environment | `github-hosted` |
+| Run | [https://github.com/planeodev/docker-voting-app-example/actions/runs/52752025810/attempts/1](https://github.com/planeodev/docker-voting-app-example/actions/runs/52752025810/attempts/1) |
+| Source visibility | `public` |
+| Report run | [this workflow run](https://github.com/planeodev/docker-voting-app-example/actions/runs/52752025810) |
+
+##### GitHub SLSA attestations / public ledger
+
+| Attestation | Predicate type | Public ledger record |
+|---|---|---|
+| [Provenance #88902391](https://github.com/planeodev/docker-voting-app-example/attestations/88902391) | `https://slsa.dev/provenance/v1` | [Rekor log index 4650824601](https://search.sigstore.dev/?logIndex=4650824601) · integrated 2026-12-30T12:43:00.000Z |
+| SBOM (attestation page URL not reported by the build step) | `https://spdx.dev/Document/v2.3` | [Rekor log index 4650831074](https://search.sigstore.dev/?logIndex=4650831074) · integrated 2026-12-30T12:43:19.000Z |
+
+##### 🔏 Planeo deploy stamp (Vault Transit)
+
+* Stamp: ✅ produced and round-trip verified by the deploy-stamp job
+* Public ledger record: not logged (tlog: none)
+* Not a certificate: the stamp does not change the detected level.
+
+##### How to verify it yourself
+
+```sh
+gh attestation verify oci://ghcr.io/planeodev/docker-voting-app-example/result/pr/14@sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e --repo planeodev/docker-voting-app-example --signer-workflow ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml
+gh attestation verify oci://ghcr.io/planeodev/docker-voting-app-example/result/pr/14@sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e --repo planeodev/docker-voting-app-example --signer-workflow ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml --predicate-type https://spdx.dev/Document/v2.3
+cosign verify --key cosign.pub --new-bundle-format=false --insecure-ignore-tlog=true ghcr.io/planeodev/docker-voting-app-example/result/pr/14@sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+rekor-cli get --log-index 4650824601
+rekor-cli get --log-index 4650831074
+```
+
+</details>
+
+### 🧾 slsa-attester (experimental, off by default)
+
+`slsa-attester: true` adds a job with exactly ONE step, `slsa-framework/actions/attest/actions` pinned to a commit of
+`main` (no tag carries that action yet) with `build-from-source: "false"`, `version: "v0.1.4"`, `verify: "true"`,
+`collect-artifacts: "false"`, `subjects: <the image digest>`; permissions `id-token: write`, `actions: read`,
+`contents: read`. The attester refuses a job with any other step, so it gets one of its own. What is and is not done:
+
+* It writes `provenance.intoto.json` on its runner only. It is **not** uploaded (that would be a second step) and **not**
+  attached to the image in this change; the 🔏 report does not verify it and says only that the job was requested.
+* It waits for every other job of the run, including the CALLER's jobs. No job may `needs` it, and a caller job that
+  `needs` this workflow cannot finish before it — set `slsa-attester-watch-jobs` (job names as the run shows them) or
+  the attester hits its 20-minute timeout. Not validated in a live run.
+* `slsa-framework/slsa-verifier` is archived (2026-12); its successor is `slsa-framework/verifier`. The attester is v0.1.x
+  — experimental.
 
 ## Prerequisites for a calling repo
 

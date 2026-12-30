@@ -32,7 +32,7 @@ import { tmpdir } from "node:os";
 import { decodeCa, loginFromEnv, type Http, type Vault } from "../../../secrets/vault/lib/client.ts";
 import { statement, validateSubject, verifyStatement, type Signer } from "../../../secrets/vault/lib/sign-digest.ts";
 import { loadPublicKey, sameKey } from "./keys.ts";
-import { ciKey, cosignMajor, cosignVersionProblem, decide, decideKey, MANUAL_GUARD_ENV, predicateTypeProblem, MANUAL_PROVENANCE, signerWorkflows, signFlags, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
+import { ciKey, cosignMajor, cosignVersionProblem, decide, decideKey, MANUAL_GUARD_ENV, predicateTypeProblem, MANUAL_PROVENANCE, signerWorkflows, signFlags, tlogIndex, tlogLink, verifyFlags, type Mode, type Tlog } from "./policy.ts";
 import { verifyProvenance } from "./provenance.ts";
 
 // Minimal shapes of what actions/github-script injects (type-only, erased at load time).
@@ -178,9 +178,7 @@ export function verifyArgs(i: Inputs, major: number, pubFile: string, bundle: st
   ];
 }
 
-export function tlogIndex(out: string): string {
-  return /tlog entry created with index:\s*(\d+)/i.exec(out)?.[1] ?? "";
-}
+export { tlogIndex } from "./policy.ts";
 
 export interface Report {
   mode: string; subject: string; subjectName: string; key: string; transitPath: string; version: number;

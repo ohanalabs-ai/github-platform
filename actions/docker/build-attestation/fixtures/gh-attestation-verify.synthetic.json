@@ -1,0 +1,201 @@
+{
+  "_synthetic": "SYNTHETIC fixture: the shape of `gh attestation verify --format json` (gh 2.101.0) for a public repository, redacted (bundle bytes, signatures, predicate) and with a made-up digest; certificate fields copied from planeodev/docker-voting-app-example PR 14 (public). Not a verifiable attestation.",
+  "provenance": [
+    {
+      "attestation": {
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "verificationMaterial": {
+            "tlogEntries": [
+              {
+                "logIndex": "4650824601",
+                "logId": {
+                  "keyId": "wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0="
+                },
+                "kindVersion": {
+                  "kind": "dsse",
+                  "version": "0.0.1"
+                },
+                "integratedTime": "1798634580"
+              }
+            ],
+            "certificate": {
+              "rawBytes": "<redacted>"
+            }
+          },
+          "dsseEnvelope": {
+            "payload": "<redacted>",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "<redacted>"
+              }
+            ]
+          }
+        },
+        "bundle_url": "",
+        "initiator": "user"
+      },
+      "verificationResult": {
+        "mediaType": "application/vnd.dev.sigstore.verificationresult+json;version=0.1",
+        "signature": {
+          "certificate": {
+            "certificateIssuer": "CN=sigstore-intermediate,O=sigstore.dev",
+            "subjectAlternativeName": "https://github.com/ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7",
+            "issuer": "https://token.actions.githubusercontent.com",
+            "githubWorkflowTrigger": "pull_request",
+            "githubWorkflowSHA": "562f687c079a054d19904abbe939d451eecc6252",
+            "githubWorkflowName": "🐳 result",
+            "githubWorkflowRepository": "planeodev/docker-voting-app-example",
+            "githubWorkflowRef": "refs/pull/14/merge",
+            "buildSignerURI": "https://github.com/ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7",
+            "buildSignerDigest": "fda4c411829a10e7a36b87cbe4452ea61f3293a7",
+            "runnerEnvironment": "github-hosted",
+            "sourceRepositoryURI": "https://github.com/planeodev/docker-voting-app-example",
+            "sourceRepositoryDigest": "562f687c079a054d19904abbe939d451eecc6252",
+            "sourceRepositoryRef": "refs/pull/14/merge",
+            "sourceRepositoryIdentifier": "1468960960",
+            "sourceRepositoryOwnerURI": "https://github.com/planeodev",
+            "sourceRepositoryOwnerIdentifier": "135816901",
+            "buildConfigURI": "https://github.com/planeodev/docker-voting-app-example/.github/workflows/docker-multiarch-cicd-result.yaml@refs/pull/14/merge",
+            "buildConfigDigest": "562f687c079a054d19904abbe939d451eecc6252",
+            "buildTrigger": "pull_request",
+            "runInvocationURI": "https://github.com/planeodev/docker-voting-app-example/actions/runs/52752025810/attempts/1",
+            "sourceRepositoryVisibilityAtSigning": "public"
+          }
+        },
+        "verifiedTimestamps": [
+          {
+            "type": "Tlog",
+            "uri": "https://rekor.sigstore.dev",
+            "timestamp": "2026-12-30T04:43:00-08:00"
+          }
+        ],
+        "verifiedIdentity": {
+          "subjectAlternativeName": {
+            "subjectAlternativeName": "",
+            "regexp": "^https://github\\.com/ohanalabs-ai/github-platform/\\.github/workflows/docker-multiarch-cicd\\.yaml"
+          },
+          "issuer": {
+            "issuer": "",
+            "regexp": ".*"
+          }
+        },
+        "statement": {
+          "_type": "https://in-toto.io/Statement/v1",
+          "subject": [
+            {
+              "name": "ghcr.io/planeodev/docker-voting-app-example/result/pr/14",
+              "digest": {
+                "sha256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              }
+            }
+          ],
+          "predicateType": "https://slsa.dev/provenance/v1",
+          "predicate": {
+            "_comment": "<redacted>"
+          }
+        }
+      }
+    }
+  ],
+  "sbom": [
+    {
+      "attestation": {
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "verificationMaterial": {
+            "tlogEntries": [
+              {
+                "logIndex": "4650831074",
+                "logId": {
+                  "keyId": "wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0="
+                },
+                "kindVersion": {
+                  "kind": "dsse",
+                  "version": "0.0.1"
+                },
+                "integratedTime": "1798634599"
+              }
+            ],
+            "certificate": {
+              "rawBytes": "<redacted>"
+            }
+          },
+          "dsseEnvelope": {
+            "payload": "<redacted>",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "<redacted>"
+              }
+            ]
+          }
+        },
+        "bundle_url": "",
+        "initiator": "user"
+      },
+      "verificationResult": {
+        "mediaType": "application/vnd.dev.sigstore.verificationresult+json;version=0.1",
+        "signature": {
+          "certificate": {
+            "certificateIssuer": "CN=sigstore-intermediate,O=sigstore.dev",
+            "subjectAlternativeName": "https://github.com/ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7",
+            "issuer": "https://token.actions.githubusercontent.com",
+            "githubWorkflowTrigger": "pull_request",
+            "githubWorkflowSHA": "562f687c079a054d19904abbe939d451eecc6252",
+            "githubWorkflowName": "🐳 result",
+            "githubWorkflowRepository": "planeodev/docker-voting-app-example",
+            "githubWorkflowRef": "refs/pull/14/merge",
+            "buildSignerURI": "https://github.com/ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7",
+            "buildSignerDigest": "fda4c411829a10e7a36b87cbe4452ea61f3293a7",
+            "runnerEnvironment": "github-hosted",
+            "sourceRepositoryURI": "https://github.com/planeodev/docker-voting-app-example",
+            "sourceRepositoryDigest": "562f687c079a054d19904abbe939d451eecc6252",
+            "sourceRepositoryRef": "refs/pull/14/merge",
+            "sourceRepositoryIdentifier": "1468960960",
+            "sourceRepositoryOwnerURI": "https://github.com/planeodev",
+            "sourceRepositoryOwnerIdentifier": "135816901",
+            "buildConfigURI": "https://github.com/planeodev/docker-voting-app-example/.github/workflows/docker-multiarch-cicd-result.yaml@refs/pull/14/merge",
+            "buildConfigDigest": "562f687c079a054d19904abbe939d451eecc6252",
+            "buildTrigger": "pull_request",
+            "runInvocationURI": "https://github.com/planeodev/docker-voting-app-example/actions/runs/52752025810/attempts/1",
+            "sourceRepositoryVisibilityAtSigning": "public"
+          }
+        },
+        "verifiedTimestamps": [
+          {
+            "type": "Tlog",
+            "uri": "https://rekor.sigstore.dev",
+            "timestamp": "2026-12-30T04:43:19-08:00"
+          }
+        ],
+        "verifiedIdentity": {
+          "subjectAlternativeName": {
+            "subjectAlternativeName": "",
+            "regexp": "^https://github\\.com/ohanalabs-ai/github-platform/\\.github/workflows/docker-multiarch-cicd\\.yaml"
+          },
+          "issuer": {
+            "issuer": "",
+            "regexp": ".*"
+          }
+        },
+        "statement": {
+          "_type": "https://in-toto.io/Statement/v1",
+          "subject": [
+            {
+              "name": "ghcr.io/planeodev/docker-voting-app-example/result/pr/14",
+              "digest": {
+                "sha256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              }
+            }
+          ],
+          "predicateType": "https://spdx.dev/Document/v2.3",
+          "predicate": {
+            "_comment": "<redacted>"
+          }
+        }
+      }
+    }
+  ]
+}
