@@ -55,6 +55,7 @@ Always reference `@main` — this is an internal, org-owned workflow repo, so ca
 | `push-attestations` | `"false"` | Legacy override: `"true"` forces GitHub attestations regardless of visibility (only works where GitHub Artifact Attestations exist) |
 | `slsa-build-level` | `"2"` | The DECLARED SLSA Build level (1, 2 or 3). The [🔏 Build attestation](#-build-attestation) report prints it next to the level it detects and says so when they differ |
 | `slsa-signer-workflow` | `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml` | Reusable workflow identity used to verify artifact attestations with `gh attestation verify` (and the cosign keyless identity) |
+| `attest-pull-requests` | `true` | PR builds are attested too (provenance + SBOM, or the cosign path) and the report verifies them. `false` skips every attestation step of `pr-build`; the report on a PR then says `❕ not attested — attest-pull-requests: false` and never fails. Merge and release builds are attested either way. See [PR attestation costs seconds](#pr-attestation-costs-seconds-not-minutes) |
 | `trusted-signer-workflows` | `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml` | Allow-list (comma/newline) of reusable workflows whose Build Signer URI can make the **detected** level L3 |
 
 Use `secrets: inherit` in the caller (as in the example above) rather than declaring individual secrets — this workflow reads whatever registry/signing secrets it needs from the caller's own repo/environment secrets at the names it expects.
@@ -108,11 +109,14 @@ goes red there (shift-left). An empty `image_ref` (closed PR) is handled by the 
 
 ### 🔏 Build attestation
 
-One markdown section, `# 🔏 Build attestation`, in the job summary of every run, inside the image's ONE sticky PR comment
-(the `<!-- docker-meta… -->` comment `pr-build` writes; the merged PR's ref build updates the same comment; never on a
-fork PR) and, for a verified release, in the release notes. It shows, per attestation that VERIFIED in the report job:
-the GitHub attestation page (provenance — from `actions/attest-build-provenance`'s own `attestation-url` output; the
-`ref-build` / `release-build` composite and `attest-sbom` v1.4.1 report none, so those rows say so), the predicate type,
+One markdown section, `# 🔏 Build attestation — <PR build | merge build | release build> · <ref>`, in the job summary
+of every run, inside the image's ONE sticky PR comment (the `<!-- docker-meta… -->` comment `pr-build` writes; the merged
+PR's ref build updates the same comment — on a `pull_request` `closed` run directly, on the merge commit's `push` run
+(`ref-build-on-merge: false`) by finding the one PR merged as that commit into the pushed branch; never on a fork PR) and,
+for a verified release, in the release notes. It shows, per attestation that VERIFIED in the report job: the GitHub
+attestation pages (provenance and SBOM — from `actions/attest-build-provenance` / `actions/attest-sbom` v4.1.0 own
+`attestation-url` outputs, for PR, merge and release builds: `ref-build` / `release-build` call the
+`ohanalabs-ai/actions/docker/ref-build` composite with `push-attestations: "false"` and attest in the job), the predicate type,
 the public-ledger record (`https://search.sigstore.dev/?logIndex=<N>` only when the bundle's log id is the public-good
 Rekor; an unknown log prints the index and "private log — no public link"; no entry → "no transparency-log entry
 available"), the digest, image, commit, workflow file @ ref, build signer, trigger, runner environment, run and source
@@ -124,7 +128,7 @@ visibility (all from the verified certificate), the Vault Transit deploy stamp w
 | Level | When |
 |---|---|
 | L0 | no attestation verifies |
-| L1 | verifies, but `runnerEnvironment` is not `github-hosted` (or absent — a cosign-only verification never carries it) |
+| L1 | verifies, but `runnerEnvironment` is not `github-hosted` (or absent — `cosign verify --output json` never carries it: the new Sigstore bundle format carries no claim at all, the old one only the deprecated workflow OIDs; the cosign row then shows the identity + issuer cosign enforced) |
 | L2 | verifies on a GitHub-hosted runner, but the Build Signer is not on `trusted-signer-workflows`, or is the caller's own workflow |
 | L3 | verifies on a GitHub-hosted runner AND the Build Signer URI starts with `https://github.com/<allow-listed path>@` AND it is a different workflow file than the Build Config URI |
 
@@ -137,7 +141,7 @@ Sample, rendered from the synthetic fixture `actions/docker/build-attestation/fi
 
 <details><summary>sample <code># 🔏 Build attestation</code> section</summary>
 
-#### 🔏 Build attestation (sample)
+#### 🔏 Build attestation — PR build · `<PR head branch>` (sample)
 
 **Status:** ✅ verified (github)
 
@@ -165,7 +169,7 @@ Sample, rendered from the synthetic fixture `actions/docker/build-attestation/fi
 | Attestation | Predicate type | Public ledger record |
 |---|---|---|
 | [Provenance #88902391](https://github.com/planeodev/docker-voting-app-example/attestations/88902391) | `https://slsa.dev/provenance/v1` | [Rekor log index 4650824601](https://search.sigstore.dev/?logIndex=4650824601) · integrated 2026-12-30T12:43:00.000Z |
-| SBOM (attestation page URL not reported by the build step) | `https://spdx.dev/Document/v2.3` | [Rekor log index 4650831074](https://search.sigstore.dev/?logIndex=4650831074) · integrated 2026-12-30T12:43:19.000Z |
+| SBOM (attestation page URL not reported by the build step — this sample predates attest-sbom v4.1.0) | `https://spdx.dev/Document/v2.3` | [Rekor log index 4650831074](https://search.sigstore.dev/?logIndex=4650831074) · integrated 2026-12-30T12:43:19.000Z |
 
 ##### 🔏 Planeo deploy stamp (Vault Transit)
 
@@ -184,6 +188,15 @@ rekor-cli get --log-index 4650831074
 ```
 
 </details>
+
+#### PR attestation costs seconds, not minutes
+
+`actions/attest-build-provenance` + `anchore/sbom-action` + `actions/attest-sbom` on a PR build take seconds (one
+Fulcio certificate, one Rekor entry, one registry push each, plus the SBOM scan of the image). The minutes-long wait
+people associate with "attestation" was the slsa-framework attester's `watch` loop, which waits for every other job of
+the run — now a separate opt-in reusable ([🧾 slsa-attester](#-slsa-attester-experimental-a-separate-reusable--slsa-attesteryaml)).
+`attest-pull-requests: false` is for repositories that do not want PR images in the public transparency log or the
+attestations API at all, not a speed switch.
 
 ### 🧾 slsa-attester (experimental, a separate reusable — `slsa-attester.yaml`)
 

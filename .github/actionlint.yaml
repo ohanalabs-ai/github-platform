@@ -83,3 +83,7 @@ paths:
     ignore:
       # `uses: $/<path>` (same repo at the running commit — GitHub's lockfile-friendly local action form) is not known to actionlint yet.
       - 'specifying action "\$/[^"]+" in invalid format because ref is missing'
+  # oci-build-cicd.yaml checks out actions/oci (+ actions/docker/{attest,build-attestation,image-security}) the same way.
+  .github/workflows/oci-build-cicd.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'

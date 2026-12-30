@@ -1,4 +1,4 @@
-// 🛡️ oci slsa — the slsa-report job's own logic around ohanalabs-ai/actions/docker/slsa-report:
+// 🛡️ oci slsa — the slsa-report job's own logic around actions/docker/build-attestation (the verifier):
 //   resolve  pick the build that ran (release over ref) and check it produced subject/base/digest/ref
 //   summary  the verification result table in the run summary
 //

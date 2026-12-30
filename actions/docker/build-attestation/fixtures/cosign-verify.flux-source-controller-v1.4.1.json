@@ -1,0 +1,44 @@
+{
+  "_source": "ghcr.io/fluxcd/source-controller:v1.4.1 (digest below), signed keyless by https://github.com/fluxcd/source-controller/.github/workflows/release.yml@refs/tags/v1.4.1 — OLD cosign bundle format (cosign v2 era, 2024-09)",
+  "_command": "cosign verify --certificate-identity-regexp '^https://github\\.com/fluxcd/source-controller/\\.github/workflows/' --certificate-oidc-issuer https://token.actions.githubusercontent.com --output json ghcr.io/fluxcd/source-controller@sha256:3c5f0f022f990ffc0daf00e5b199548fc0fa6e7119e972318f0267081a332963",
+  "_captured": "2026-12-30",
+  "_cosign": "cosign v3.1.3 (darwin)",
+  "_note": "Public data. Only SignedEntryTimestamp and the Rekor entry body are trimmed; every other field is cosign's own output.",
+  "output": [
+    {
+      "critical": {
+        "identity": {
+          "docker-reference": "ghcr.io/fluxcd/source-controller"
+        },
+        "image": {
+          "docker-manifest-digest": "sha256:3c5f0f022f990ffc0daf00e5b199548fc0fa6e7119e972318f0267081a332963"
+        },
+        "type": "cosign container image signature"
+      },
+      "optional": {
+        "1.3.6.1.4.1.57264.1.1": "https://token.actions.githubusercontent.com",
+        "1.3.6.1.4.1.57264.1.2": "push",
+        "1.3.6.1.4.1.57264.1.3": "50035c6e85a52e73dc264b4414661b691fcd5663",
+        "1.3.6.1.4.1.57264.1.4": "release",
+        "1.3.6.1.4.1.57264.1.5": "fluxcd/source-controller",
+        "1.3.6.1.4.1.57264.1.6": "refs/tags/v1.4.1",
+        "Bundle": {
+          "SignedEntryTimestamp": "<trimmed>",
+          "Payload": {
+            "body": "<trimmed: base64 Rekor entry body>",
+            "integratedTime": 1727368221,
+            "logIndex": 134365715,
+            "logID": "c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d"
+          }
+        },
+        "Issuer": "https://token.actions.githubusercontent.com",
+        "Subject": "https://github.com/fluxcd/source-controller/.github/workflows/release.yml@refs/tags/v1.4.1",
+        "githubWorkflowName": "release",
+        "githubWorkflowRef": "refs/tags/v1.4.1",
+        "githubWorkflowRepository": "fluxcd/source-controller",
+        "githubWorkflowSha": "50035c6e85a52e73dc264b4414661b691fcd5663",
+        "githubWorkflowTrigger": "push"
+      }
+    }
+  ]
+}
