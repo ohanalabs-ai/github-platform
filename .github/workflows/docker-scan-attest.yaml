@@ -23,6 +23,16 @@
 #         tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
 #         tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
 #
+# Opt-ins (nothing changes for a caller that sets none):
+#   attest-vuln: true        also attest the scan result (cosign `vuln` predicate) with the same key, role and
+#                            tlog as the provenance, in a second docker-image-attest.yaml job that runs only after
+#                            the provenance stamp was made. A scan-result stamp, NOT a deploy gate: admission
+#                            trusts the provenance.
+#   keeper-url / keeper-repository   links into Artifact Keeper in the scan report (see docker-image-security.yaml)
+#   tlog: none | public | private    transparency log of the stamp (public: public repositories only — the signer
+#                            refuses it on a private one; private: needs rekor-url — no private Rekor is deployed yet)
+# The same choices exist EMBEDDED in the build: docker-multiarch-cicd.yaml `scan: scan-attest`.
+#
 # Pull requests: scanned (and PR-commented); stamped ONLY when the client sets `sign-pull-requests: true`
 # (same-repo PRs; the shared PR key github-pr-images + role gha-pr-image-signer, ONE for planeodev and
 # ohanalabs-ai — admission never trusts
@@ -75,6 +85,20 @@ on:
         description: Sticky scan comment on pull_request runs.
         type: boolean
         default: true
+      keeper-url:
+        description: "Optional Artifact Keeper web URL (https only): the scan report gains links into Keeper (see docker-image-security.yaml)."
+        type: string
+        default: ""
+      keeper-repository:
+        description: Optional Keeper repository key for those links.
+        type: string
+        default: ""
+      attest-vuln:
+        description: >-
+          Also attest the scan result (cosign `vuln` predicate, docker-image-attest.yaml mode vuln) with the same
+          key / role / tlog as the provenance, only after the provenance stamp succeeded. Default off.
+        type: boolean
+        default: false
       sbom:
         description: Also attest an SPDX SBOM next to the provenance.
         type: boolean
@@ -149,6 +173,12 @@ on:
         value: ${{ jobs.attest.outputs.key-ref }}
       scan-status:
         value: ${{ jobs.scan.outputs.status }}
+      vuln-attested:
+        description: "true when the scan result was attested too (attest-vuln) and the round trip verified"
+        value: ${{ jobs.attest-vuln.outputs.signed || 'false' }}
+      report-artifact:
+        description: Name of the scan's artifact (SBOM, Trivy JSON, report, vuln predicate)
+        value: ${{ jobs.scan.outputs.report-artifact }}
 
 jobs:
   scan:
@@ -164,6 +194,8 @@ jobs:
       severity-threshold: ${{ inputs.severity-threshold }}
       ignore-unfixed: ${{ inputs.ignore-unfixed }}
       add-pr-comment: ${{ inputs.add-pr-comment }}
+      keeper-url: ${{ inputs.keeper-url }}
+      keeper-repository: ${{ inputs.keeper-repository }}
 
   attest:
     needs: scan
@@ -206,9 +238,45 @@ jobs:
       tailscale-audience: ${{ inputs.tailscale-audience }}
       runs-on: ${{ inputs.runs-on }}
 
+  attest-vuln:
+    # the scan result as a `vuln` attestation: ONLY after the provenance stamp was made (a scan result without
+    # the stamp it describes is noise), with the provenance job's own key / role / tlog selection
+    needs: [scan, attest]
+    if: >-
+      inputs.attest-vuln && inputs.image != '' && needs.attest.result == 'success' && needs.attest.outputs.signed == 'true'
+      && needs.scan.outputs.vuln-predicate-path != ''
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-image-attest.yaml@main
+    with:
+      image: ${{ inputs.image }}
+      mode: vuln
+      vuln-predicate-artifact: ${{ needs.scan.outputs.report-artifact }}
+      vuln-predicate-path: ${{ needs.scan.outputs.vuln-predicate-path }}
+      vault-url: ${{ inputs.vault-url }}
+      vault-role: >-
+        ${{ github.event_name == 'pull_request'
+            && (inputs.pr-vault-role != '' && inputs.pr-vault-role || 'gha-pr-image-signer')
+            || (inputs.vault-role != '' && inputs.vault-role || format('gha-{0}-image-signer', github.repository_owner)) }}
+      transit-key: >-
+        ${{ github.event_name == 'pull_request'
+            && (inputs.pr-transit-key != '' && inputs.pr-transit-key || 'github-pr-images')
+            || (inputs.transit-key != '' && inputs.transit-key || format('{0}-ci-images', github.repository_owner)) }}
+      signing-refs: ${{ inputs.signing-refs }}
+      sign-pull-requests: ${{ inputs.sign-pull-requests }}
+      tlog: ${{ inputs.tlog }}
+      rekor-url: ${{ inputs.rekor-url }}
+      public-key: ${{ github.event_name == 'pull_request' && inputs.pr-public-key || inputs.public-key }}
+      join-tailscale: ${{ inputs.join-tailscale }}
+      tailscale-oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
+      tailscale-audience: ${{ inputs.tailscale-audience }}
+      runs-on: ${{ inputs.runs-on }}
+
   summary:
     name: 📋 summary (classified proofs)
-    needs: [scan, attest]
+    needs: [scan, attest, attest-vuln]
     if: always()
     runs-on: ${{ inputs.runs-on }}
     permissions:

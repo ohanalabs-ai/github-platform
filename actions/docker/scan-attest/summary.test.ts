@@ -82,3 +82,11 @@ test("a stamp signed but not re-verified (attest call failed) is not ok — on P
   const m = classify({ needs: unverified, eventName: "push", ref: "refs/heads/main", signingRefs: REFS, publicProvenance: "present" });
   assert.equal(m.ok, false);
 });
+
+test("the vuln attestation row appears only when the attest-vuln job ran", () => {
+  const f = { image: IMG, digest: D, builderId: "b", threshold: "NONE", visibility: "public", repo: "planeodev/voting" };
+  const c = classify({ needs: signed, eventName: "push", ref: "refs/heads/main", signingRefs: REFS, publicProvenance: "present" });
+  assert.ok(!summaryMarkdown(c, signed, f).includes("vuln attestation"));
+  assert.ok(!summaryMarkdown(c, { ...signed, "attest-vuln": { result: "skipped", outputs: {} } }, f).includes("vuln attestation"));
+  assert.match(summaryMarkdown(c, { ...signed, "attest-vuln": ok({ signed: "true" }) }, f), /🧾 vuln attestation .*success.* signed true/);
+});

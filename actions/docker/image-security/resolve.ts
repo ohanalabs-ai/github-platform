@@ -9,6 +9,13 @@ export function repoOf(image: string): string {
   return colon > slash ? noDigest.slice(0, colon) : noDigest;
 }
 
+/** Artifact name unique per image: `image-security-report-<repo path, unsafe characters → ->-<12 hex of the digest>`. */
+export function artifactNameOf(repo: string, digest: string): string {
+  const safe = repo.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120) || "image";
+  const hex = digest.replace(/^sha256:/, "").replace(/[^0-9a-f]/g, "").slice(0, 12);
+  return `image-security-report-${safe}${hex ? `-${hex}` : ""}`;
+}
+
 export default async function run({ core, exec }: Ctx): Promise<void> {
   const image = process.env.IMAGE_IN || "";
   const sbomSource = process.env.SBOM_SOURCE || "build";
@@ -27,5 +34,6 @@ export default async function run({ core, exec }: Ctx): Promise<void> {
   core.setOutput("repo", repo);
   core.setOutput("digest", digest);
   core.setOutput("ref", `${repo}@${digest}`);
+  core.setOutput("artifact", artifactNameOf(repo, digest));
   core.info(`Scanning ${repo}@${digest}`);
 }

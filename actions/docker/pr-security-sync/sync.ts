@@ -238,7 +238,8 @@ export async function collect(ctx: Ctx): Promise<void> {
       svc.context = contexts[svc.service] || "";
       if (!svc.scan) continue;
       const arts: Json[] = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, { owner, repo, run_id: Number(rid), per_page: 100 });
-      const art = arts.find((a) => a.name === "image-security-report" && !a.expired);
+      // docker-image-security.yaml names it `image-security-report-<repo>-<digest>` (unique per image); older runs: `image-security-report`
+      const art = arts.find((a) => (a.name === "image-security-report" || String(a.name).startsWith("image-security-report-")) && !a.expired);
       if (!art) { svc.scan.error = "no image-security-report artifact"; continue; }
       svc.trivy_json_url = `https://github.com/${REPO()}/actions/runs/${rid}/artifacts/${art.id}`;
       const d = join(OUT(), "scans", svc.service);

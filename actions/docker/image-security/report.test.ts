@@ -2,8 +2,10 @@
 // native TypeScript type stripping; node:test + node:assert only, no dependencies).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildReport } from "./report.ts";
-import { repoOf } from "./resolve.ts";
+import { buildReport, parseTrivyVersion, esc, findingUrl, keeperLinks } from "./report.ts";
+import { repoOf, artifactNameOf } from "./resolve.ts";
+import { commentBody } from "./comment.ts";
+import { buildVulnPredicate } from "./predicate.ts";
 
 const sbom = {
   packages: [
@@ -38,7 +40,7 @@ test("policy-fail at CRITICAL; Vionix format; OS packages counted", () => {
   assert.match(r.md, /^# :jigsaw: SBOM Report\n\n## :whale: ghcr\.io\/o\/r\/svc:main\n/);
   assert.match(r.md, /\|apk\|/); assert.match(r.md, /\|golang\|/);
   assert.match(r.md, /## :shield: Vulnerabilities — :x: policy-fail/);
-  assert.match(r.md, /\|CVE-2\|stdlib\|1\.20\.3\|—\|CRITICAL\|/);
+  assert.match(r.md, /\|CVE-2\|stdlib\|1\.20\.3\|—\|—\|\|/); // plain id (not a CVE-yyyy-nnnn), no fix, no target
 });
 
 test("ignore-unfixed drops unfixed findings from the gate only", () => {
@@ -75,4 +77,151 @@ test("OS: detects an SBOM that declares the OS; merges OS results", () => {
   const m = mergeResults({ Results: [{ Class: "lang-pkgs", Vulnerabilities: [] }] }, { Results: [{ Class: "os-pkgs", Vulnerabilities: [{}] }] });
   assert.equal(m.Results?.length, 2);
   assert.equal(m.Results?.[1].Class, "os-pkgs");
+});
+
+// ---- the full reporter ----
+const scanner = { version: "0.74.0", dbVersion: "2", dbUpdatedAt: "2026-12-30T06:00:00Z", dbNextUpdate: "2026-12-30T12:00:00Z" };
+const rich = {
+  Results: [
+    { Target: "sbom.spdx.json", Type: "gobinary", Vulnerabilities: [
+      { VulnerabilityID: "CVE-2025-11111", PkgName: "google.golang.org/grpc", InstalledVersion: "v1.54.0", FixedVersion: "1.79.3", Severity: "CRITICAL", Title: "grpc auth bypass", PrimaryURL: "https://github.com/advisories/GHSA-aaaa" },
+      { VulnerabilityID: "CVE-2025-22222", PkgName: "google.golang.org/grpc", InstalledVersion: "v1.54.0", FixedVersion: "1.79.3", Severity: "HIGH", Title: "grpc dos", PrimaryURL: "http://insecure.example/x" },
+      { VulnerabilityID: "GHSA-bbbb-cccc-dddd", PkgName: "x", InstalledVersion: "1", FixedVersion: "", Severity: "LOW", Title: "plain id", PrimaryURL: "" },
+      { VulnerabilityID: "CVE-2025-33333", PkgName: "openssl", InstalledVersion: "3.0", FixedVersion: "3.1", Severity: "MEDIUM", Title: "evil | `x` <script>alert(1)</script>\nnext", PrimaryURL: "" },
+    ] },
+    { Target: "alpine 3.18", Type: "alpine", Vulnerabilities: [
+      // same (id, pkg, installed) as above in a second Result: shown once
+      { VulnerabilityID: "CVE-2025-11111", PkgName: "google.golang.org/grpc", InstalledVersion: "v1.54.0", FixedVersion: "1.79.3", Severity: "CRITICAL" },
+    ] },
+  ],
+};
+const full = { ...base, trivy: rich, scanner, ignoreUnfixed: false };
+
+test("threshold NONE still lists every finding, per severity, CRITICAL and HIGH open", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.equal(r.status, "pass");
+  assert.match(r.md, /<details open>\n  <summary>CRITICAL — 1 finding\(s\)<\/summary>/);
+  assert.match(r.md, /<details open>\n  <summary>HIGH — 1 finding\(s\)<\/summary>/);
+  assert.match(r.md, /<details>\n  <summary>MEDIUM — 1 finding\(s\)<\/summary>/);
+  assert.match(r.md, /\|ID\|Package\|Installed\|Fixed\|Target \/ Type\|Title\|/);
+  assert.match(r.md, /\* Gate: pass — report only, nothing blocks/);
+  assert.match(r.md, /\|CRITICAL\|1\|1\|0\|/); // total / fixable / unfixed
+  assert.match(r.md, /\|LOW\|1\|0\|1\|/);
+  assert.equal(r.md.match(/CVE-2025-11111/g)?.length, 1); // the duplicate in the second Result is dropped
+});
+
+test("id links: https PrimaryURL, else avd for CVE-*, else plain; http is not linked", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.match(r.md, /\|\[CVE-2025-11111\]\(https:\/\/github\.com\/advisories\/GHSA-aaaa\)\|google\.golang\.org\/grpc\|v1\.54\.0\|1\.79\.3\|sbom\.spdx\.json \(gobinary\)\|grpc auth bypass\|/);
+  assert.match(r.md, /\|\[CVE-2025-22222\]\(https:\/\/avd\.aquasec\.com\/nvd\/cve-2025-22222\)\|/);
+  assert.match(r.md, /\|GHSA-bbbb-cccc-dddd\|x\|1\|—\|/);
+  assert.equal(findingUrl("CVE-2025-1", "javascript:alert(1)"), "");
+  assert.equal(findingUrl("CVE-2025-1234", "https://a.example/p(1)"), "https://a.example/p%281%29");
+});
+
+test("identical (id, package, installed) is listed once; sorted by severity, package, id", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.equal(r.counts.CRITICAL, 1);
+  const order = ["CVE-2025-11111", "CVE-2025-22222", "CVE-2025-33333", "GHSA-bbbb-cccc-dddd"].map((id) => r.md.indexOf(`[${id}]`) >= 0 ? r.md.indexOf(`[${id}]`) : r.md.indexOf(`|${id}|`));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+});
+
+test("escapes | backticks <script> and newlines of untrusted Trivy strings", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.ok(!r.md.includes("<script>"), "raw <script> must not survive");
+  assert.match(r.md, /evil \\\| \\`x\\` &lt;script&gt;alert\(1\)&lt;\/script&gt; next/);
+  assert.equal(esc("a|b`c<d>e\nf[g](h)"), "a\\|b\\`c&lt;d&gt;e f\\[g\\](h)");
+  const evilImage = buildReport({ ...full, image: "ghcr.io/o/<img>|x:1", threshold: "NONE" });
+  assert.ok(!evilImage.md.includes("<img>"));
+});
+
+test("top fixes group by package + fixed version", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.match(r.md, /### Top fixes\n\n\* upgrade google\.golang\.org\/grpc to ≥ 1\.79\.3 fixes 2 \(1 critical, 1 high\)\n\* upgrade openssl to ≥ 3\.1 fixes 1 \(0 critical, 0 high\)/);
+  assert.ok(!/upgrade x to/.test(r.md), "unfixed findings are not in the top fixes");
+});
+
+test("header carries Trivy and DB versions; unknown when the version file is missing", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.match(r.md, /\* Scanner: Trivy 0\.74\.0 · vulnerability DB version 2, updated 2026-12-30T06:00:00Z, next update 2026-12-30T12:00:00Z/);
+  const u = buildReport({ ...base, trivy: rich, threshold: "NONE", ignoreUnfixed: false }); // no scanner given
+  assert.match(u.md, /\* Scanner: Trivy unknown · vulnerability DB version unknown, updated unknown, next update unknown/);
+  assert.deepEqual(parseTrivyVersion(undefined), parseTrivyVersion("not json"));
+  assert.deepEqual(parseTrivyVersion('{"Version":"0.74.0","VulnerabilityDB":{"Version":2,"UpdatedAt":"u","NextUpdate":"n"}}'),
+    { version: "0.74.0", dbVersion: "2", dbUpdatedAt: "u", dbNextUpdate: "n" });
+});
+
+test("Artifact Keeper section: present for https, absent without keeper-url and for http", () => {
+  const withKeeper = buildReport({ ...full, threshold: "NONE", keeperUrl: "https://artifactkeeper.platform.planeo.dev/", keeperRepository: "docker-planeo-dev" });
+  assert.match(withKeeper.md, /## :link: Artifact Keeper/);
+  assert.match(withKeeper.md, /\(https:\/\/artifactkeeper\.platform\.planeo\.dev\/security\/findings\?severity=CRITICAL&group_by=artifact\)/);
+  assert.match(withKeeper.md, /\(https:\/\/artifactkeeper\.platform\.planeo\.dev\/security\/findings\?severity=HIGH&group_by=artifact\)/);
+  assert.match(withKeeper.md, /\(https:\/\/artifactkeeper\.platform\.planeo\.dev\/security\/scans\)/);
+  assert.match(withKeeper.md, /\(https:\/\/artifactkeeper\.platform\.planeo\.dev\/packages\?search=o%2Fr%2Fsvc&format=docker&repository=docker-planeo-dev\)/);
+  assert.match(withKeeper.md, /\(https:\/\/artifactkeeper\.platform\.planeo\.dev\/repositories\/docker-planeo-dev\)/);
+  assert.match(withKeeper.md, /Keeper shows data for this image only once it is stored in or proxied through a Keeper repository\./);
+  const none = buildReport({ ...full, threshold: "NONE" });
+  assert.ok(!none.md.includes("Artifact Keeper"));
+  const http = buildReport({ ...full, threshold: "NONE", keeperUrl: "http://artifactkeeper.platform.planeo.dev" });
+  assert.ok(!http.md.includes("Artifact Keeper"));
+  assert.equal(http.warnings.length, 1);
+  assert.match(http.warnings[0], /keeper-url must be a plain https URL/);
+  assert.equal(keeperLinks("https://u:p@k.example", "", "i").lines.length, 0);
+  assert.ok(!keeperLinks("https://k.example", "", "ghcr.io/o/r:1").lines.join("\n").includes("repository="));
+  assert.equal(keeperLinks("https://k.example", "bad repo!", "ghcr.io/o/r:1").warning !== undefined, true);
+});
+
+function manyVulns(n: number) {
+  const vs = [];
+  for (let i = 0; i < n; i++) {
+    const sev = i < 3 ? "CRITICAL" : i < 10 ? "HIGH" : i % 2 ? "MEDIUM" : "LOW";
+    vs.push({ VulnerabilityID: `CVE-2025-${String(i).padStart(5, "0")}`, PkgName: `pkg-${i}`, InstalledVersion: "1.0", FixedVersion: "2.0", Severity: sev, Title: "t".repeat(90), PrimaryURL: `https://example.test/${i}` });
+  }
+  return { Results: [{ Target: "t", Type: "apk", Vulnerabilities: vs }] };
+}
+
+test("over the size limit: lowest severities are dropped first, CRITICAL rows stay, the remainder is counted", () => {
+  const r = buildReport({ ...base, trivy: manyVulns(1500), scanner, threshold: "NONE", ignoreUnfixed: false, artifactName: "image-security-report-svc-abc" });
+  assert.ok(r.md.length <= 60000, `markdown is ${r.md.length} chars`);
+  for (let i = 0; i < 3; i++) assert.match(r.md, new RegExp(`\\[CVE-2025-0000${i}\\]`));
+  assert.ok(r.omitted > 0);
+  assert.match(r.md, /… \d+ more finding\(s\) in the `image-security-report-svc-abc` artifact/);
+  assert.match(r.md, /\|CRITICAL\|3\|/); // the severity table keeps the real totals
+  assert.match(r.md, /<summary>LOW — \d+ finding\(s\)<\/summary>/); // the section is still announced
+  assert.equal(r.counts.LOW + r.counts.MEDIUM, 1490);
+});
+
+test("a small report is never truncated", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.equal(r.omitted, 0);
+  assert.ok(!r.md.includes("more finding(s)"));
+});
+
+test("PR comment: marker first, run URL last (https only)", () => {
+  const b = commentBody("<!-- m -->", "# r\n", "https://github.com/o/r/actions/runs/7");
+  assert.ok(b.startsWith("<!-- m -->\n# r"));
+  assert.match(b, /\[Workflow run\]\(https:\/\/github\.com\/o\/r\/actions\/runs\/7\)\n$/);
+  assert.ok(!commentBody("<!-- m -->", "# r", "javascript:x").includes("Workflow run"));
+});
+
+test("artifact name is unique per image and a legal artifact name", () => {
+  const a = artifactNameOf("ghcr.io/o/r/svc", "sha256:" + "ab".repeat(32));
+  assert.equal(a, "image-security-report-ghcr.io-o-r-svc-abababababab");
+  assert.notEqual(a, artifactNameOf("ghcr.io/o/r/other", "sha256:" + "ab".repeat(32)));
+  assert.ok(!/["':<>|*?\\/\r\n]/.test(artifactNameOf('x"y:z<>|*?/\\', "sha256:00")));
+});
+
+test("vuln predicate has the cosign vuln/v1 shape", () => {
+  const p = buildVulnPredicate({ trivy: rich, versionJson: '{"Version":"0.74.0","VulnerabilityDB":{"Version":2,"UpdatedAt":"2026-12-30T06:00:00Z"}}',
+    scanStartedOn: "2026-12-30T07:00:00.000Z", scanFinishedOn: "2026-12-30T07:01:00.000Z", runUrl: "https://github.com/o/r/actions/runs/7", eventId: "7-1", builderId: "https://github.com/b@s" }) as any;
+  assert.deepEqual(Object.keys(p).sort(), ["invocation", "metadata", "scanner"]);
+  assert.deepEqual(p.invocation, { parameters: null, uri: "https://github.com/o/r/actions/runs/7", event_id: "7-1", "builder.id": "https://github.com/b@s" });
+  assert.equal(p.scanner.version, "0.74.0");
+  assert.equal(p.scanner.uri, "pkg:github/aquasecurity/trivy@0.74.0");
+  assert.equal(p.scanner.db.version, "2 (updated 2026-12-30T06:00:00Z)");
+  assert.equal(p.scanner.result, rich);
+  assert.deepEqual(p.metadata, { scanStartedOn: "2026-12-30T07:00:00.000Z", scanFinishedOn: "2026-12-30T07:01:00.000Z" });
+  const bare = buildVulnPredicate({ trivy: {}, runUrl: "", eventId: "", builderId: "" }) as any;
+  assert.equal(bare.scanner.version, "unknown");
+  assert.ok(!Number.isNaN(Date.parse(bare.metadata.scanStartedOn)));
 });
