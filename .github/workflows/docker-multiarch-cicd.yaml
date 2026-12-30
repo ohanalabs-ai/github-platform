@@ -217,22 +217,6 @@ on:
         required: false
         type: string
         default: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml
-      slsa-attester:
-        description: >-
-          Experimental, default off: add the `slsa-attester` job (slsa-framework/actions attest, slsa-attester v0.1.x)
-          that signs SLSA provenance over the image digest from a job of its own. Its output stays on its runner; it
-          waits for every other job of the run — see slsa-attester-watch-jobs before enabling it in a caller whose
-          other jobs `needs` this workflow.
-        required: false
-        type: boolean
-        default: false
-      slsa-attester-watch-jobs:
-        description: >-
-          slsa-attester: comma-separated job names the attester waits for (its `watch-jobs`); empty = every job of the
-          run. A caller job that `needs` this workflow can never finish before the attester, so leave it out here.
-        required: false
-        type: string
-        default: ""
       ref-build-on-merge:
         description: >-
           true (default — today's behaviour): `ref-build` also runs on a MERGED pull_request `closed` event. That is for
@@ -1530,8 +1514,7 @@ jobs:
   # attested (attestation-mode none / private repo / fork PR — informational) · ❌ an expected attestation does not
   # verify (fails the job: fail-on-unverified). The `# 🔏 Build attestation` section goes to the job summary, into the
   # image's ONE sticky `<!-- docker-meta… -->` comment (the PR, or the merged PR on its ref build; never on a fork PR)
-  # and, for a verified release, into the release notes. It does NOT wait for the optional `slsa-attester` job (that
-  # job waits for every other job of the run).
+  # and, for a verified release, into the release notes. The optional slsa-framework attester is a SEPARATE reusable (slsa-attester.yaml) a caller adds as its own job.
   slsa-report:
     name: 🛡️ slsa
     needs:
@@ -1608,7 +1591,6 @@ jobs:
           TLOG: ${{ inputs.tlog }}
           REKOR_URL: ${{ inputs.rekor-url }}
           PUBLIC_KEY: ${{ inputs.public-key }}
-          SLSA_ATTESTER: ${{ inputs.slsa-attester }}
           # pr-build's sticky-comment marker uses the raw input; ref-build's uses its normalized image_suffix output
           PR_IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
         with:
@@ -1716,33 +1698,6 @@ jobs:
               `Published verified release ${tag}: ` +
               `${process.env.RELEASE_URL || tagUrl}`
             );
-
-  # 🧾 Optional (inputs.slsa-attester, default off; experimental — slsa-attester v0.1.x): slsa-framework's attester
-  # watches this workflow run and signs SLSA provenance over the image digest with THIS job's identity. It refuses a
-  # job with any other step, so there is exactly one. Its provenance.intoto.json stays on this runner: it is not
-  # uploaded and not attached to the image in this change (an upload would be a second step). The attester waits for
-  # EVERY other job of the run (callers' jobs included) unless slsa-attester-watch-jobs narrows it, so no job may
-  # `needs` it — a caller job that needs this workflow would deadlock until the attester's 20m timeout.
-  slsa-attester:
-    name: 🧾 slsa-attester (experimental)
-    needs: [pr-build, ref-build]
-    if: always() && inputs.slsa-attester && (needs.pr-build.result == 'success' || needs.ref-build.result == 'success')
-    runs-on: ${{ inputs.github-actions-runner }}
-    timeout-minutes: 30
-    permissions:
-      id-token: write
-      actions: read
-      contents: read
-    steps:
-      - name: 🧾 SLSA provenance of the run (slsa-framework/actions attest, slsa-attester v0.1.4)
-        uses: slsa-framework/actions/attest/actions@79b282f8ea9f0c8da23b975c0f7f92deb493ac89 # main 2026-12-22 (no tag carries attest/actions; attester v0.1.4)
-        with:
-          build-from-source: "false"
-          version: "v0.1.4"
-          verify: "true"
-          collect-artifacts: "false"
-          subjects: ${{ needs.pr-build.outputs.image_digest || needs.ref-build.outputs.image_digest }}
-          watch-jobs: ${{ inputs.slsa-attester-watch-jobs }}
 
   # 🐳 Cloud-native Docker review + the computed build graph (inputs.docker-review). Read-only on the repo; its only
   # write is the reviewer's sticky PR comment. Never blocks the build: a reviewer failure is reported, not fatal.

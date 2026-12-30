@@ -56,8 +56,6 @@ Always reference `@main` — this is an internal, org-owned workflow repo, so ca
 | `slsa-build-level` | `"2"` | The DECLARED SLSA Build level (1, 2 or 3). The [🔏 Build attestation](#-build-attestation) report prints it next to the level it detects and says so when they differ |
 | `slsa-signer-workflow` | `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml` | Reusable workflow identity used to verify artifact attestations with `gh attestation verify` (and the cosign keyless identity) |
 | `trusted-signer-workflows` | `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml` | Allow-list (comma/newline) of reusable workflows whose Build Signer URI can make the **detected** level L3 |
-| `slsa-attester` | `false` | Experimental: add the [`slsa-attester`](#-slsa-attester-experimental-off-by-default) job (slsa-framework attester v0.1.x) |
-| `slsa-attester-watch-jobs` | `""` | `slsa-attester`: the job names it waits for (empty = every job of the run — read the deadlock note first) |
 
 Use `secrets: inherit` in the caller (as in the example above) rather than declaring individual secrets — this workflow reads whatever registry/signing secrets it needs from the caller's own repo/environment secrets at the names it expects.
 
@@ -106,7 +104,7 @@ goes red there (shift-left). An empty `image_ref` (closed PR) is handled by the 
 - **🏷️ release** — builds and publishes a release on a `v*` tag push, optionally mirroring to Docker Hub.
 - **📝 github-release** — updates the GitHub Release notes with the verified image/digest/attestation details.
 - **🛡️ slsa** (job id `slsa-report`) — the [🔏 Build attestation](#-build-attestation) report ([`actions/docker/build-attestation`](../../actions/docker/build-attestation/README.md), TypeScript; it replaced the deprecated bash action `ohanalabs-ai/actions/docker/slsa-report@main`). Runs for PR, ref and release builds, re-verifies the digest itself and reports which mechanism attested it. Outcomes (unchanged): ✅ **verified** (`github` or `cosign`) · ❕ **not attested — informational** (`attestation-mode: none`, a private repo on the GitHub-only path, a fork PR) · ❌ **verification failed** (an attestation was expected but does not verify — the only red case). Job outputs: `level`, `status`, `verified`.
-- **🧾 slsa-attester** — optional, off by default; see below.
+- **🧾 slsa-attester** — not a job of this workflow: a separate reusable (`slsa-attester.yaml`), see below.
 
 ### 🔏 Build attestation
 
@@ -187,20 +185,36 @@ rekor-cli get --log-index 4650831074
 
 </details>
 
-### 🧾 slsa-attester (experimental, off by default)
+### 🧾 slsa-attester (experimental, a separate reusable — `slsa-attester.yaml`)
 
-`slsa-attester: true` adds a job with exactly ONE step, `slsa-framework/actions/attest/actions` pinned to a commit of
-`main` (no tag carries that action yet) with `build-from-source: "false"`, `version: "v0.1.4"`, `verify: "true"`,
-`collect-artifacts: "false"`, `subjects: <the image digest>`; permissions `id-token: write`, `actions: read`,
-`contents: read`. The attester refuses a job with any other step, so it gets one of its own. What is and is not done:
+The slsa-framework attester is **not** a job of this workflow. A caller adds it as its own job:
 
-* It writes `provenance.intoto.json` on its runner only. It is **not** uploaded (that would be a second step) and **not**
-  attached to the image in this change; the 🔏 report does not verify it and says only that the job was requested.
-* It waits for every other job of the run, including the CALLER's jobs. No job may `needs` it, and a caller job that
-  `needs` this workflow cannot finish before it — set `slsa-attester-watch-jobs` (job names as the run shows them) or
-  the attester hits its 20-minute timeout. Not validated in a live run.
-* `slsa-framework/slsa-verifier` is archived (2026-12); its successor is `slsa-framework/verifier`. The attester is v0.1.x
-  — experimental.
+```yaml
+  slsa-attester:
+    needs: docker                                   # the build is finished and its digest is known
+    if: startsWith(github.ref, 'refs/tags/')        # release tags only (recommended)
+    uses: ohanalabs-ai/github-platform/.github/workflows/slsa-attester.yaml@<sha>
+    permissions: { id-token: write, actions: read, contents: read }
+    with:
+      subject-digest: ${{ needs.docker.outputs.image_digest }}
+```
+
+**Why not inside this workflow?** Because of permissions. The attester reads the run's jobs (`actions: read`). A job inside a reusable workflow may only ask for what its caller granted. GitHub checks that when the run starts, even for a job whose `if` is false. Most callers grant no `actions` permission, so such a job would make every one of them fail at startup.
+
+**Where does the "20-minute hold" come from?** From the attester's `watch` loop, not from the transparency log.
+- `slsa-attester watch` polls the run every 15 s until **every other job of the run** has completed. It excludes only its own job. Then it signs. Source: `slsa-framework/attester` `internal/gha/watch.go`, `Wait` / `jobsCompleted`.
+- 20m is the action's default `timeout`, the maximum wait. This reusable sets `10m`.
+- The Rekor upload is a few seconds at the very end.
+
+In practice:
+- With `needs: docker`, the build is already done. The attester then waits only for the caller's jobs that run at the same time (scan, deploy stamp): a few minutes.
+- **No job may `needs` the attester.** Such a job stays pending while the attester waits for it, so the attester holds until `timeout` and fails. The job is `continue-on-error`, so the run goes on.
+- `watch-jobs` names the jobs to wait for, exactly as the run shows them (`"<caller job> / <job>"`).
+
+**What it does and does not do:**
+- It writes `provenance.intoto.json` on its runner only. The file is **not** uploaded, because that would be a second step and the attester refuses shared jobs. It is not attached to the image, and the 🔏 report does not verify it.
+- The **🔏 Build attestation** report's detected level comes from `actions/attest-build-provenance`. That action runs inside this reusable workflow, so its certificate's Build Signer is this workflow, distinct from the caller. That is GitHub's documented way to reach SLSA Build L3, and the attester is not needed for it.
+- `slsa-framework/slsa-verifier` is archived (2026-12); its successor is `slsa-framework/verifier`. The attester is v0.1.x. Not validated in a live run.
 
 ## Prerequisites for a calling repo
 

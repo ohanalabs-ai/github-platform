@@ -1,0 +1,115 @@
+# 🧾 slsa-framework attester as a job OF ITS OWN (experimental — slsa-attester v0.1.x).
+#
+# Why a separate reusable (not a job inside docker-multiarch-cicd.yaml):
+#   * permissions: the attester reads the run's jobs through the API (`actions: read`). A job inside a reusable may only
+#     ask for permissions its CALLER granted, and that rule is checked when the run starts, even for a job whose `if` is
+#     false. Most callers grant no `actions` permission, so a job inside the build workflow would make every such caller
+#     fail at startup. As its own reusable, only the callers that opt in grant `actions: read`, to this job alone.
+#   * the wait: `slsa-attester watch` polls the run every 15 s until EVERY other job of the run has completed (its own
+#     job excluded), then signs. `timeout` caps that wait (the action's default is 20m). The wait is NOT the
+#     transparency log (that upload takes seconds, at the end). In a caller it means:
+#       - the job should `needs:` the build job, so the image digest exists and the build is already finished;
+#       - it then waits for the caller's OTHER jobs running at the same time (scan, deploy stamp …), a few minutes;
+#       - NO job may `needs:` this one: that job would be pending while the attester waits for it, so the attester
+#         would hold until `timeout` and fail (it is continue-on-error, so the run continues).
+#   * the attester refuses a job with any other step (the build could forge the attestation otherwise), so this job
+#     has exactly one step and its provenance.intoto.json stays on its runner (an upload would be a second step).
+#
+# Caller (release tags only — the recommended scope):
+#
+#   slsa-attester:
+#     needs: docker
+#     if: startsWith(github.ref, 'refs/tags/')
+#     uses: ohanalabs-ai/github-platform/.github/workflows/slsa-attester.yaml@<sha>
+#     permissions: { id-token: write, actions: read, contents: read }
+#     with:
+#       subject-digest: ${{ needs.docker.outputs.image_digest }}
+name: 🧾 slsa-attester (experimental)
+
+on:
+  workflow_call:
+    inputs:
+      subject-digest:
+        description: "The image digest to attest, sha256:<64 hex>."
+        required: true
+        type: string
+      timeout:
+        description: "Max wait for the run's other jobs (Go duration). The action's own default is 20m."
+        required: false
+        type: string
+        default: "10m"
+      watch-jobs:
+        description: >-
+          Comma-separated job names to wait for, exactly as the run shows them (a reusable's jobs show as
+          "<caller job name> / <job name>"). Empty = every other job of the run.
+        required: false
+        type: string
+        default: ""
+      github-actions-runner:
+        required: false
+        type: string
+        default: ubuntu-latest
+
+jobs:
+  # The run summary (owner rule: every workflow summarizes what it did) is written BEFORE the attester, by this job:
+  # the attester refuses a second step in its own job, and a summary job AFTER it would be a job the attester waits
+  # for while that job waits for the attester (the deadlock described above). It also rejects a malformed digest
+  # before the attester starts. The attester's own result is in its job log and its job status.
+  plan:
+    name: 🧾 slsa-attester plan
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: 🧾 Validate the subject and summarize what the attester will do
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SUBJECT_DIGEST: ${{ inputs.subject-digest }}
+          TIMEOUT: ${{ inputs.timeout }}
+          WATCH_JOBS: ${{ inputs.watch-jobs }}
+        with:
+          script: |
+            const digest = (process.env.SUBJECT_DIGEST || '').trim();
+            const timeout = (process.env.TIMEOUT || '').trim();
+            const watch = (process.env.WATCH_JOBS || '').trim();
+            const okDigest = /^sha256:[0-9a-f]{64}$/.test(digest);
+            const okTimeout = /^\d{1,4}(s|m|h)$/.test(timeout);
+            const code = (s) => '`' + String(s).replace(/[`\r\n|]/g, ' ').slice(0, 200) + '`';
+            await core.summary.addRaw([
+              '## 🧾 slsa-attester (experimental, slsa-attester v0.1.4)',
+              '',
+              '| | |',
+              '|---|---|',
+              `| Subject | ${okDigest ? code(digest) : '❌ not a sha256 digest'} |`,
+              `| Wait cap (timeout) | ${okTimeout ? code(timeout) : '❌ not a duration like 10m'} |`,
+              `| Waits for | ${watch ? code(watch) : 'every other job of this run (its own job excluded)'} |`,
+              '',
+              'The next job, **🧾 slsa-attester**, polls the run every 15 s until those jobs complete, then signs SLSA provenance over the subject.',
+              'The wait is for the run\'s other jobs, not for the transparency log. Its result is that job\'s status and log; its `provenance.intoto.json` stays on its runner (not uploaded, not attached to the image).',
+              '',
+            ].join('\n'), true).write();
+            if (!okDigest) core.setFailed('subject-digest must be sha256:<64 lowercase hex>');
+            if (!okTimeout) core.setFailed('timeout must be a duration like 10m');
+
+  attest:
+    name: 🧾 slsa-attester
+    needs: plan
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 30
+    # experimental: an attester failure (or its timeout) is reported, never fatal to the caller's run
+    continue-on-error: true
+    permissions:
+      id-token: write
+      actions: read
+      contents: read
+    steps:
+      - name: 🧾 SLSA provenance of the run (slsa-framework/actions attest, slsa-attester v0.1.4)
+        uses: slsa-framework/actions/attest/actions@79b282f8ea9f0c8da23b975c0f7f92deb493ac89 # main 2026-12-22 (no tag carries attest/actions; attester v0.1.4)
+        with:
+          build-from-source: "false"
+          version: "v0.1.4"
+          verify: "true"
+          collect-artifacts: "false"
+          subjects: ${{ inputs.subject-digest }}
+          timeout: ${{ inputs.timeout }}
+          watch-jobs: ${{ inputs.watch-jobs }}
