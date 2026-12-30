@@ -37,6 +37,7 @@ Always reference `@main` — this is an internal, org-owned workflow repo, so ca
 | `github-actions-runner` | `ubuntu-latest` | Runner for every job |
 | `github-job-timeout-minutes` | `10` | Per-job timeout; increase for slow multi-arch builds |
 | `free-disk-space` | `false` | Before building (pr/ref/release builds), delete the hosted runner's unused preinstalled toolchains (.NET, Android, Haskell, CodeQL, Swift, Boost, PowerShell) and prune cached images: about 20-30 GB more disk. Use it when a large image fails with `ENOSPC` on a private repo's runner. Adds about 1-2 minutes and writes before/after free space to the run summary |
+| `swap-size-gib` | `0` | Before building (pr/ref/release builds), add a swapfile of this many GiB on the hosted runner. Use it when the compiler peaks above the runner's RAM: the job loses its heartbeat or buildx fails with `error reading from server: EOF`. A release Rust build like Artifact Keeper's backend needs `20` on the 16 GB `ubuntu-24.04` runner. Writes swap and memory to the run summary |
 | `docker-review` | `false` | On PRs, a `🐳 docker-review` job: computes the repo's **Docker build graph** (Mermaid: every Dockerfile stage, `FROM`/`COPY --from`/`RUN --mount from=` edges, the last stage highlighted as the runtime, compose services linked to their `target`) from the PR head and publishes it to the run summary. With the `anthropic-api-key` secret, it also runs `ohanalabs-ai/actions/cloud-native/reviewer-docker` with that graph in its prompt (sticky PR comment `## 🐳 Docker Build Review`). Never blocks the build |
 | `docker-review-models` | `claude-sonnet-5-5,claude-opus-5-5,claude-haiku-5-5` | Models the reviewer tries in order |
 | `registry` | `ghcr.io` | Default registry for all builds |
@@ -340,7 +341,7 @@ pypi, maven, cargo, …) — an image whose own software the scanner cannot see.
 and generic binary matches stay in the SBOM and the scan but do not count, so a distroless base cannot mask it. Trigger: rules_go
 0.50.1 embeds only the Go version in a binary's build info, so Syft found 0 packages and the scan was green while the Go
 1.23 stdlib CVEs went unseen; rules_go 0.65.0 embeds the `path` + build settings Syft needs (`stdlib goX.Y.Z` appears). Example caller: [ohanalabs-ai/bazel-nix-go-service-example](https://github.com/ohanalabs-ai/bazel-nix-go-service-example).
-Not carried over: `free-disk-space`, `docker-review` and the compose inputs.
+Not carried over: `free-disk-space`, `swap-size-gib`, `docker-review` and the compose inputs.
 
 **`builder: nix`**: `context` is the flake's directory and `nix-image-attr` (default `.#image`) must build an
 **uncompressed** Docker image archive (`dockerTools.buildLayeredImage { …; compressor = "none"; }`). A `🧊 nix-image`
