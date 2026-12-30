@@ -40,7 +40,7 @@ export interface Cert {
 }
 export interface TlogEntry { logIndex?: string | number; logId?: { keyId?: string }; integratedTime?: string | number; kindVersion?: { kind?: string } }
 /** One verified attestation, normalized from gh or cosign output. */
-export interface Verified { predicateType: string; cert: Cert; tlog?: TlogEntry; source: "github" | "cosign" }
+export interface Verified { predicateType: string; cert: Cert; tlog?: TlogEntry; source: "github" | "cosign"; identity?: CosignIdentity }
 
 export type Level = "L0" | "L1" | "L2" | "L3";
 export interface LevelResult { level: Level; reason: string }
@@ -69,31 +69,45 @@ export function parseGhVerify(text: string): Verified[] {
   return out;
 }
 
+/** What a cosign keyless verification enforced: the identity regexp and OIDC issuer passed to `cosign verify`. */
+export interface CosignIdentity { regexp: string; issuer: string }
+
 /**
- * `cosign verify --output json` stdout (keyless) → one Verified per signature. cosign reports the certificate SAN as
- * `optional.Subject` and the old (deprecated-OID) GitHub workflow claims; it does NOT report the runner environment or
- * the Build Config URI, so a cosign-only verification can never be classified above L1 here.
+ * `cosign verify --output json` stdout (keyless) → one Verified per signature whose `critical.image` digest is the
+ * subject's (when `digest` is given). Two real shapes (fixtures/cosign-verify.*.json, captured 2026-12-30):
+ * * OLD bundle format (cosign v2 `sign`): `optional` carries Issuer, Subject (the certificate SAN), the deprecated
+ *   GitHub workflow OIDs 1.3.6.1.4.1.57264.1.1–1.6 (issuer, trigger, sha, workflow name, repository, ref) and
+ *   `Bundle.Payload` (logIndex, integratedTime, logID in hex).
+ * * NEW Sigstore bundle format (cosign v3 `sign`, the default of the cosign-installer v4 we pin): `optional` is `{}`.
+ * Neither carries the runner-environment (1.11), Build Signer URI (1.9) or Build Config URI (1.18) claims, so they are
+ * left empty — never derived from the SAN — and a cosign verification is never classified above L1 (classifyLevel).
+ * What IS known for both: the certificate matched `identity` (regexp + issuer), because cosign enforced it.
  */
-export function parseCosignVerify(text: string): Verified[] {
+export function parseCosignVerify(text: string, opts: { digest?: string; identity?: CosignIdentity } = {}): Verified[] {
   let arr: unknown;
   try { arr = JSON.parse(text); } catch { return []; }
   if (!Array.isArray(arr)) return [];
   const out: Verified[] = [];
   for (const x of arr as Array<Record<string, any>>) {
-    const o = x?.optional;
-    if (!o || typeof o !== "object") continue;
+    if (!x || typeof x !== "object") continue;
+    const o = x.optional && typeof x.optional === "object" ? x.optional : {};
+    const got = str(x.critical?.image?.["docker-manifest-digest"]);
+    if (opts.digest && got !== opts.digest) continue;
     const p = o.Bundle?.Payload;
-    const san = str(o.Subject);
+    const repo = str(o.githubWorkflowRepository) || str(o["1.3.6.1.4.1.57264.1.5"]);
+    const type = str(x.critical?.type);
     out.push({
-      predicateType: "cosign signature",
+      predicateType: type ? `cosign signature (${type})` : "cosign signature",
       cert: {
-        issuer: str(o.Issuer), subjectAlternativeName: san, buildSignerURI: san,
-        sourceRepositoryURI: str(o.githubWorkflowRepository) ? `https://github.com/${str(o.githubWorkflowRepository)}` : "",
-        sourceRepositoryDigest: str(o.githubWorkflowSha), sourceRepositoryRef: str(o.githubWorkflowRef), buildTrigger: str(o.githubWorkflowTrigger),
-        runnerEnvironment: str(o.runnerEnvironment),
+        issuer: str(o.Issuer) || str(o["1.3.6.1.4.1.57264.1.1"]), subjectAlternativeName: str(o.Subject),
+        sourceRepositoryURI: /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? `https://github.com/${repo}` : "",
+        sourceRepositoryDigest: str(o.githubWorkflowSha) || str(o["1.3.6.1.4.1.57264.1.3"]),
+        sourceRepositoryRef: str(o.githubWorkflowRef) || str(o["1.3.6.1.4.1.57264.1.6"]),
+        buildTrigger: str(o.githubWorkflowTrigger) || str(o["1.3.6.1.4.1.57264.1.2"]),
       },
       tlog: p ? { logIndex: p.logIndex, integratedTime: p.integratedTime, logId: { keyId: str(p.logID) } } : undefined,
       source: "cosign",
+      identity: opts.identity,
     });
   }
   return out;
@@ -114,9 +128,12 @@ const pathOf = (uri: string) => { const i = uri.lastIndexOf("@"); return i > 0 ?
  *   L3 github-hosted AND Build Signer URI starts with `https://github.com/<allow-listed path>@` AND the signer is a
  *   workflow file distinct from the Build Config (caller) file.
  */
-export function classifyLevel(cert: Cert | undefined, trusted: string[]): LevelResult {
+export function classifyLevel(cert: Cert | undefined, trusted: string[], source: Verified["source"] = "github"): LevelResult {
   if (!cert) return { level: "L0", reason: "no attestation verifies" };
   const env = (cert.runnerEnvironment || "").trim();
+  if (source === "cosign" && !env) {
+    return { level: "L1", reason: "verified by cosign keyless (certificate identity + OIDC issuer); cosign's JSON output carries no runner-environment, Build Signer or Build Config claim, so no level above L1 is detected" };
+  }
   if (env !== "github-hosted") {
     return { level: "L1", reason: env ? `verified, but the runner environment is ${code(env, 40)}, not \`github-hosted\`` : "verified, but the certificate carries no runner-environment claim" };
   }
@@ -201,10 +218,23 @@ export function attestationUrl(raw: string, repository: string): string {
 }
 
 export type Status = "verified" | "not-attested" | "failed";
-export interface AttesterInfo { requested: boolean }
+export type BuildType = "pr" | "ref" | "release";
+
+/** The build kind as the header names it. A ref build on workflow_dispatch is not a merge. */
+export function buildLabel(buildType: BuildType | undefined, eventName = ""): string {
+  if (buildType === "pr") return "PR build";
+  if (buildType === "release") return "release build";
+  if (buildType === "ref") return eventName === "workflow_dispatch" ? "ref build (workflow_dispatch)" : "merge build";
+  return "";
+}
+
 export interface SectionInput {
   subject: string;              // image@sha256:…
   repository: string;           // owner/repo
+  buildType?: BuildType;
+  eventName?: string;
+  ref?: string;                 // branch / tag / PR head ref, displayed only
+  prAttestOff?: boolean;        // PR build with attest-pull-requests: false
   signerWorkflow: string;       // for --signer-workflow / the cosign identity
   trusted: string[];
   declaredLevel: string;
@@ -214,7 +244,6 @@ export interface SectionInput {
   provenance?: Verified; sbom?: Verified;
   provenanceUrl?: string; sbomUrl?: string;
   stamp?: Stamp;
-  attester?: AttesterInfo;
   runUrl?: string;
 }
 export interface SectionResult {
@@ -223,9 +252,10 @@ export interface SectionResult {
   rekorLogIndexes: Array<{ kind: string; logIndex: string; log: "public" | "private" }>;
 }
 
-const statusLine = (s: Status, by: string, fork?: boolean) =>
+export const NOT_ATTESTED_BY_SWITCH = "❕ not attested — attest-pull-requests: false";
+const statusLine = (s: Status, by: string, fork?: boolean, prOff?: boolean) =>
   s === "verified" ? `✅ verified (${by})`
-    : s === "not-attested" ? (fork ? "❕ not attested — fork pull request (no attestations, read-only token)" : "❕ not attested (informational)")
+    : s === "not-attested" ? (fork ? "❕ not attested — fork pull request (no attestations, read-only token)" : prOff ? NOT_ATTESTED_BY_SWITCH : "❕ not attested (informational)")
       : "❌ verification failed — an attestation was expected but does not verify";
 
 function linkOr(url: string, label: string, missing: string): string {
@@ -238,14 +268,16 @@ export function buildSection(i: SectionInput): SectionResult {
   const image = at > 0 ? i.subject.slice(0, at) : i.subject;
   const digest = at > 0 ? i.subject.slice(at + 1) : "";
   const cert = i.provenance?.cert;
-  const lv = classifyLevel(i.status === "verified" ? cert : undefined, i.trusted);
+  const lv = classifyLevel(i.status === "verified" ? cert : undefined, i.trusted, i.provenance?.source);
   const declared = /^[0-3]$/.test(i.declaredLevel) ? `L${i.declaredLevel}` : "";
-  const NA = "_not available — no verified certificate_";
+  const NA = i.status === "verified" && i.provenance?.source === "cosign" ? "_not available — not in cosign's JSON output_" : "_not available — no verified certificate_";
   const md: string[] = [];
   const w = (s = "") => md.push(s);
 
-  w("# 🔏 Build attestation"); w();
-  w(`**Status:** ${statusLine(i.status, i.provenance?.source || "none", i.forkPr)}`); w();
+  const label = buildLabel(i.buildType, i.eventName);
+  const ref = (i.ref || "").trim();
+  w(`# 🔏 Build attestation${label ? ` — ${label}${ref ? ` · ${code(ref, 120)}` : ""}` : ""}`); w();
+  w(`**Status:** ${statusLine(i.status, i.provenance?.source || "none", i.forkPr, i.prAttestOff)}`); w();
   w(`**Detected SLSA Build Level:** ${lv.level} — ${lv.reason}.`);
   w();
   if (declared) w(`**Declared SLSA Build Level:** ${declared}${declared === lv.level ? " (matches the detected level)" : ` — **differs from the detected level ${lv.level}**`}.`);
@@ -259,6 +291,11 @@ export function buildSection(i: SectionInput): SectionResult {
   w(`| Image | ${pkg ? `[${esc(image)}](${pkg})` : `${code(image)}`} |`);
   w(`| Digest | ${/^sha256:[0-9a-f]{64}$/.test(digest) ? `\`${digest}\`` : `${code(digest)} (not a sha256 digest)`} |`);
   w(`| Commit | ${sha && repoUri ? `[\`${sha.slice(0, 7)}\`](${repoUri}/commit/${sha})` : cert ? `${code(cert.sourceRepositoryDigest || "—")}` : NA} |`);
+  const id = i.provenance?.source === "cosign" ? i.provenance.identity : undefined;
+  if (i.provenance?.source === "cosign" && i.status === "verified") {
+    const san = cert?.subjectAlternativeName ? code(cert.subjectAlternativeName, 300) : "not in cosign's JSON output";
+    w(`| Certificate identity | ${san}${id ? ` — cosign enforced identity ${code(id.regexp, 300)}, issuer ${code(id.issuer, 120)}` : ""} |`);
+  }
   w(`| Workflow file @ ref | ${cert?.buildConfigURI ? `${code(cert.buildConfigURI, 300)}` : NA} |`);
   w(`| Build signer | ${cert?.buildSignerURI ? `${code(cert.buildSignerURI, 300)}${cert.buildSignerDigest ? ` @ ${code(cert.buildSignerDigest, 64)}` : ""}` : NA} |`);
   w(`| Trigger | ${cert?.buildTrigger ? `${code(cert.buildTrigger, 60)}` : NA} |`);
@@ -273,7 +310,9 @@ export function buildSection(i: SectionInput): SectionResult {
   const note = (kind: string, r: RekorView) => { if (r.kind !== "none") rekorLogIndexes.push({ kind, logIndex: r.index, log: r.kind }); };
 
   w("### GitHub SLSA attestations / public ledger"); w();
-  if (i.mode === "none" || (!i.provenance && !i.sbom)) {
+  if (i.prAttestOff && !i.provenance && !i.sbom) {
+    w("Not attested: this PR build ran with `attest-pull-requests: false` (merge and release builds are attested).");
+  } else if (i.mode === "none" || (!i.provenance && !i.sbom)) {
     w(i.mode === "none" ? "No build provenance in this build (`attestation-mode` resolved to `none`)." : "No attestation verified for this digest — no transparency-log entry available.");
   } else {
     w("| Attestation | Predicate type | Public ledger record |"); w("|---|---|---|");
@@ -285,7 +324,8 @@ export function buildSection(i: SectionInput): SectionResult {
       const cell = url ? `[${label} #${url.split("/").pop()}](${url})` : `${label} (${v.source === "github" ? "attestation page URL not reported by the build step" : "cosign keyless, in the registry"})`;
       const r = rekorFromEntry(v.tlog);
       note(kind, r);
-      w(`| ${cell} | ${code(v.predicateType, 120)} | ${r.text} |`);
+      const ledger = r.kind === "none" && v.source === "cosign" ? "log index not in cosign's JSON output (new Sigstore bundle format) — cosign checked the log inclusion itself" : r.text;
+      w(`| ${cell} | ${code(v.predicateType, 120)} | ${ledger} |`);
     }
   }
   w();
@@ -301,20 +341,14 @@ export function buildSection(i: SectionInput): SectionResult {
     w();
   }
 
-  if (i.attester?.requested) {
-    w("### 🧾 slsa-framework attester (experimental, v0.1.x)"); w();
-    w("* Requested (`slsa-attester: true`): job `slsa-attester` runs in this workflow run. It waits for every other job of the run, so this report cannot wait for it — its result is **not** known here and nothing it produced is verified or attached to the image. See that job's log; its `provenance.intoto.json` stays on its runner.");
-    w();
-  }
-
   w("### How to verify it yourself"); w();
   const cmds: string[] = [];
   const oci = `oci://${i.subject}`;
-  if (i.mode === "github" && !i.forkPr) {
+  if (i.mode === "github" && !i.forkPr && !i.prAttestOff) {
     cmds.push(shellCommand(["gh", "attestation", "verify", oci, "--repo", i.repository, "--signer-workflow", i.signerWorkflow]));
     cmds.push(shellCommand(["gh", "attestation", "verify", oci, "--repo", i.repository, "--signer-workflow", i.signerWorkflow, "--predicate-type", SPDX_PREDICATE]));
   }
-  if (i.mode === "cosign") {
+  if (i.mode === "cosign" && !i.forkPr && !i.prAttestOff) {
     const re = `^https://github.com/${i.signerWorkflow}@`;
     cmds.push(shellCommand(["cosign", "verify", "--certificate-identity-regexp", re, "--certificate-oidc-issuer", GITHUB_OIDC_ISSUER, i.subject]));
     cmds.push(shellCommand(["cosign", "verify-attestation", "--type", "slsaprovenance1", "--certificate-identity-regexp", re, "--certificate-oidc-issuer", GITHUB_OIDC_ISSUER, i.subject]));

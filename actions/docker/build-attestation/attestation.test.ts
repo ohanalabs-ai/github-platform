@@ -1,6 +1,8 @@
 // node --test actions/docker/build-attestation/attestation.test.ts
 // Fixture: fixtures/gh-attestation-verify.synthetic.json — SYNTHETIC (redacted shape of `gh attestation verify
 // --format json`, gh 2.101.0; made-up digest). Not a verifiable attestation.
+// Fixtures: fixtures/cosign-verify.*.json — REAL `cosign verify --output json` of public images (captured 2026-12-30,
+// source + command inside each file; only the SET and the Rekor entry body are trimmed).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -8,11 +10,11 @@ import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  buildSection, classifyLevel, fenced, markerFor, packageUrl, parseCosignVerify, parseGhVerify, parseTrustedSigners,
+  buildLabel, buildSection, classifyLevel, fenced, NOT_ATTESTED_BY_SWITCH, markerFor, packageUrl, parseCosignVerify, parseGhVerify, parseTrustedSigners,
   rekorFromEntry, shellCommand, shQuote, stampLedger, upsertSection, attestationUrl, CAVEAT,
   DEFAULT_TRUSTED_SIGNERS, SECTION_START, SECTION_END, type Cert, type SectionInput,
 } from "./attestation.ts";
-import runReport, { pickTarget } from "./run.ts";
+import runReport, { pickTarget, selectMergedPr } from "./run.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = JSON.parse(readFileSync(join(HERE, "fixtures/gh-attestation-verify.synthetic.json"), "utf8"));
@@ -25,6 +27,11 @@ const SIGNER = DEFAULT_TRUSTED_SIGNERS[0];
 const REPO = "planeodev/docker-voting-app-example";
 const T = DEFAULT_TRUSTED_SIGNERS;
 const L3CERT: Cert = PROV.cert;
+const cosignFixture = (name: string) => JSON.parse(readFileSync(join(HERE, "fixtures", name), "utf8"));
+const FLUX = cosignFixture("cosign-verify.flux-source-controller-v1.4.1.json");
+const TRIVY = cosignFixture("cosign-verify.trivy-new-bundle.json");
+const FLUX_DIGEST = "sha256:3c5f0f022f990ffc0daf00e5b199548fc0fa6e7119e972318f0267081a332963";
+const TRIVY_DIGEST = "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36";
 
 const base = (o: Partial<SectionInput> = {}): SectionInput => ({
   subject: SUBJECT, repository: REPO, signerWorkflow: SIGNER, trusted: T, declaredLevel: "2", mode: "github", status: "verified",
@@ -162,7 +169,7 @@ test("section: the full shape from the synthetic fixture (public repo, L3)", () 
   assert.deepEqual(r.rekorLogIndexes, [{ kind: "provenance", logIndex: "4650824601", log: "public" }, { kind: "sbom", logIndex: "4650831074", log: "public" }]);
 });
 
-test("section: not attested / failed / fork / cosign / stamp / attester lines; nothing invented", () => {
+test("section: not attested / failed / fork / cosign / stamp lines; nothing invented", () => {
   const none = buildSection(base({ mode: "none", status: "not-attested", provenance: undefined, sbom: undefined, provenanceUrl: "" }));
   assert.equal(none.level, "L0");
   assert.match(none.md, /❕ not attested \(informational\)/);
@@ -189,8 +196,6 @@ test("section: not attested / failed / fork / cosign / stamp / attester lines; n
   const notStamped = buildSection(base({ stamp: { ran: true, stamped: false, tlog: "public", tlogIndex: "", rekorUrl: "", publicKey: "" } })).md;
   assert.match(notStamped, /not produced for this digest/);
   assert.doesNotMatch(notStamped, /cosign verify --key/);
-  const att = buildSection(base({ attester: { requested: true } })).md;
-  assert.match(att, /result is \*\*not\*\* known here/);
   assert.doesNotMatch(buildSection(base()).md, /slsa-framework attester/);
 });
 
@@ -223,15 +228,19 @@ test("pickTarget: release > ref > pr, only image@sha256 subjects", () => {
 });
 
 // ── run(): fake core / exec / github (no network) ──
-function harness(o: { ghExit?: number; event?: string; head?: string; comments?: Array<{ id: number; body: string; user: { type: string } }> } = {}) {
+const MERGE_SHA = "a1".repeat(20);
+type AssocPr = { number: number; merged_at: string | null; merge_commit_sha: string; base: { ref: string } };
+function harness(o: { ghExit?: number; event?: string; head?: string; ref?: string; sha?: string; noPr?: boolean; assoc?: AssocPr[] | Error; comments?: Array<{ id: number; body: string; user: { type: string } }> } = {}) {
   const out: Record<string, string> = {};
   const summary: string[] = [];
   const calls: string[][] = [];
-  const writes: Array<{ op: string; body: string }> = [];
+  const writes: Array<{ op: string; body: string; issue?: number }> = [];
+  const logs: string[] = [];
+  const assocCalls: Array<Record<string, unknown>> = [];
   let failed = "";
   const core = {
     getInput: () => "", setOutput: (k: string, v: string | number) => { out[k] = String(v); }, setFailed: (m: string) => { failed = m; },
-    addPath: () => {}, info: () => {}, notice: () => {}, warning: () => {}, error: () => {},
+    addPath: () => {}, info: (m: string) => { logs.push(`info: ${m}`); }, notice: (m: string) => { logs.push(`notice: ${m}`); }, warning: (m: string) => { logs.push(`warning: ${m}`); }, error: () => {},
     summary: { addRaw: (t: string) => { summary.push(t); return { write: async () => undefined }; } },
   };
   const exec = {
@@ -245,19 +254,29 @@ function harness(o: { ghExit?: number; event?: string; head?: string; comments?:
   };
   const github = {
     paginate: async () => o.comments || [],
-    rest: { issues: {
-      listComments: () => {},
-      updateComment: async (p: { body: string }) => { writes.push({ op: "update", body: p.body }); },
-      createComment: async (p: { body: string }) => { writes.push({ op: "create", body: p.body }); },
-    } },
+    rest: {
+      issues: {
+        listComments: () => {},
+        updateComment: async (p: { body: string }) => { writes.push({ op: "update", body: p.body }); },
+        createComment: async (p: { body: string; issue_number: number }) => { writes.push({ op: "create", body: p.body, issue: p.issue_number }); },
+      },
+      repos: {
+        listPullRequestsAssociatedWithCommit: async (p: Record<string, unknown>) => {
+          assocCalls.push(p);
+          if (o.assoc instanceof Error) throw o.assoc;
+          return { data: o.assoc || [] };
+        },
+      },
+    },
   };
   const context = {
     repo: { owner: "planeodev", repo: "docker-voting-app-example" }, eventName: o.event || "pull_request", serverUrl: "https://github.com", runId: 7,
-    payload: { pull_request: { number: 14, head: { repo: { full_name: o.head || REPO } } } },
+    ref: o.ref || "refs/pull/14/merge", sha: o.sha || MERGE_SHA,
+    payload: o.noPr ? {} : { pull_request: { number: 14, head: { ref: "feature/vote", repo: { full_name: o.head || REPO } } } },
   };
-  return { out, summary, calls, writes, failed: () => failed, ctx: { core, exec, github, context } };
+  return { out, summary, calls, writes, logs, assocCalls, failed: () => failed, ctx: { core, exec, github, context } };
 }
-const ENV_KEYS = ["NEEDS", "ATTEST_MODE", "PUSH_ATTESTATIONS", "SIGNER_WORKFLOW", "TRUSTED_SIGNERS", "DECLARED_LEVEL", "FAIL_ON_UNVERIFIED", "SCAN_MODE", "TLOG", "REKOR_URL", "PUBLIC_KEY", "SLSA_ATTESTER", "PR_IMAGE_SUFFIX", "VERIFY_RETRIES", "VERIFY_RETRY_SECONDS"];
+const ENV_KEYS = ["NEEDS", "ATTEST_MODE", "PUSH_ATTESTATIONS", "SIGNER_WORKFLOW", "TRUSTED_SIGNERS", "DECLARED_LEVEL", "FAIL_ON_UNVERIFIED", "SCAN_MODE", "TLOG", "REKOR_URL", "PUBLIC_KEY", "PR_IMAGE_SUFFIX", "ATTEST_PULL_REQUESTS", "COMMENT_ON_PR", "VERIFY_RETRIES", "VERIFY_RETRY_SECONDS"];
 async function withEnv(vars: Record<string, string>, fn: () => Promise<void>) {
   const saved: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
@@ -333,4 +352,163 @@ test("run: merged-PR ref build updates the ref-build comment; the embedded stamp
   assert.match(h.out.markdown, /Planeo deploy stamp/);
   assert.match(h.out.markdown, /search\.sigstore\.dev\/\?logIndex=99/);
   assert.ok(JSON.parse(h.out["rekor-log-indexes"]).some((x: { kind: string; logIndex: string }) => x.kind === "deploy-stamp" && x.logIndex === "99"));
+});
+
+// ── G1–G7 (merge / release reporting, attest-pull-requests, real cosign shapes, build-type header) ──
+test("header: the build type and the ref are in the H1", () => {
+  assert.equal(buildLabel("pr"), "PR build");
+  assert.equal(buildLabel("ref", "push"), "merge build");
+  assert.equal(buildLabel("ref", "pull_request"), "merge build");
+  assert.equal(buildLabel("ref", "workflow_dispatch"), "ref build (workflow_dispatch)");
+  assert.equal(buildLabel("release", "push"), "release build");
+  assert.equal(buildLabel(undefined), "");
+  assert.ok(buildSection(base({ buildType: "pr", ref: "feature/vote" })).md.startsWith("# 🔏 Build attestation — PR build · `feature/vote`\n"));
+  assert.ok(buildSection(base({ buildType: "ref", eventName: "push", ref: "main" })).md.startsWith("# 🔏 Build attestation — merge build · `main`\n"));
+  assert.ok(buildSection(base({ buildType: "release", eventName: "push", ref: "v1.2.3" })).md.startsWith("# 🔏 Build attestation — release build · `v1.2.3`\n"));
+  assert.ok(buildSection(base()).md.startsWith("# 🔏 Build attestation\n"), "no build type → the plain header");
+  const hostile = buildSection(base({ buildType: "ref", ref: "x`\n# y|z" })).md.split("\n")[0];
+  assert.doesNotMatch(hostile, /\n|(?<!\\)\|/);
+  assert.equal((buildSection(base({ buildType: "ref", ref: "x`\n# y" })).md.match(/^# /gm) || []).length, 1);
+});
+
+test("attest-pull-requests: false → ❕ not attested by the switch, no verify commands, never fails", () => {
+  const off = buildSection(base({ buildType: "pr", prAttestOff: true, status: "not-attested", provenance: undefined, sbom: undefined, provenanceUrl: "" }));
+  assert.equal(NOT_ATTESTED_BY_SWITCH, "❕ not attested — attest-pull-requests: false");
+  assert.match(off.md, /\*\*Status:\*\* ❕ not attested — attest-pull-requests: false/);
+  assert.match(off.md, /`attest-pull-requests: false` \(merge and release builds are attested\)/);
+  assert.doesNotMatch(off.md, /gh attestation verify|cosign verify --certificate/);
+  assert.equal(off.level, "L0");
+});
+
+test("run: attest-pull-requests false — no gh call, ❕ by the switch, still one sticky comment, not failed", async () => {
+  const h = harness({ comments: [] });
+  await withEnv({ ...RUN_ENV, ATTEST_PULL_REQUESTS: "false" }, () => runReport(h.ctx as never));
+  assert.equal(h.failed(), "");
+  assert.equal(h.out.status, "not-attested");
+  assert.equal(h.calls.length, 0);
+  assert.match(h.out.markdown, /❕ not attested — attest-pull-requests: false/);
+  assert.ok(h.out.markdown.startsWith("# 🔏 Build attestation — PR build · `feature/vote`"));
+  assert.equal(h.writes.length, 1);
+  // a merge build ignores the switch
+  const m = harness({ event: "push", ref: "refs/heads/main", noPr: true });
+  const needs = JSON.stringify({ "ref-build": { result: "success", outputs: { image_subject: SUBJECT, effective_ref: "main" } } });
+  await withEnv({ ...RUN_ENV, NEEDS: needs, ATTEST_PULL_REQUESTS: "false" }, () => runReport(m.ctx as never));
+  assert.equal(m.out.status, "verified");
+  assert.equal(m.calls.length, 2);
+});
+
+test("selectMergedPr: exactly one merged PR whose merge commit is this sha, into the pushed branch", () => {
+  const sha = MERGE_SHA;
+  const ok = { number: 14, merged_at: "2026-12-30T10:00:00Z", merge_commit_sha: sha, base: { ref: "main" } };
+  assert.equal(selectMergedPr([], sha, "main").pr, undefined);
+  assert.match(selectMergedPr([], sha, "main").reason, /no PR was merged/);
+  assert.equal(selectMergedPr(undefined, sha, "main").pr, undefined);
+  assert.equal(selectMergedPr([ok], sha, "main").pr, 14);
+  const two = selectMergedPr([ok, { ...ok, number: 15 }], sha, "main");
+  assert.equal(two.pr, undefined);
+  assert.match(two.reason, /2 merged PRs/);
+  assert.equal(selectMergedPr([{ ...ok, merged_at: null }], sha, "main").pr, undefined, "unmerged");
+  assert.equal(selectMergedPr([{ ...ok, merge_commit_sha: "b2".repeat(20) }], sha, "main").pr, undefined, "different merge sha");
+  assert.equal(selectMergedPr([{ ...ok, base: { ref: "develop" } }], sha, "main").pr, undefined, "different base");
+  assert.equal(selectMergedPr([{ ...ok, merged_at: null, number: 9 }, ok], sha, "main").pr, 14, "an open PR containing the commit is ignored");
+});
+
+test("run: push merge build — finds the merged PR by commit and upserts its sticky comment; lookup errors only warn", async () => {
+  const needs = JSON.stringify({
+    "pr-build": { result: "skipped", outputs: {} },
+    "ref-build": { result: "success", outputs: { image_subject: SUBJECT, effective_ref: "main", comment_enabled: "false", pr_number: "", image_suffix: "result",
+      provenance_attestation_url: `https://github.com/${REPO}/attestations/101`, sbom_attestation_url: `https://github.com/${REPO}/attestations/102` } },
+  });
+  const merged = { number: 14, merged_at: "2026-12-30T10:00:00Z", merge_commit_sha: MERGE_SHA, base: { ref: "main" } };
+  const meta = { id: 5, body: "<!-- docker-meta: result -->\n## Docker image metadata", user: { type: "Bot" } };
+  const h = harness({ event: "push", ref: "refs/heads/main", noPr: true, assoc: [merged], comments: [meta] });
+  await withEnv({ ...RUN_ENV, NEEDS: needs }, () => runReport(h.ctx as never));
+  assert.equal(h.failed(), "");
+  assert.deepEqual(h.assocCalls[0], { owner: "planeodev", repo: "docker-voting-app-example", commit_sha: MERGE_SHA });
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.writes[0].op, "update");
+  assert.ok(h.writes[0].body.startsWith(meta.body));
+  assert.match(h.writes[0].body, /# 🔏 Build attestation — merge build · `main`/);
+  assert.deepEqual(JSON.parse(h.out["attestation-urls"]), [
+    { kind: "provenance", url: `https://github.com/${REPO}/attestations/101` }, { kind: "sbom", url: `https://github.com/${REPO}/attestations/102` }]);
+  assert.match(h.out.markdown, /\[SBOM #102\]\(https:\/\/github\.com\/planeodev\/docker-voting-app-example\/attestations\/102\)/);
+  assert.equal(h.out.build_type, "ref");
+  // no / ambiguous match → no comment, an info line saying why
+  const none = harness({ event: "push", ref: "refs/heads/main", noPr: true, assoc: [{ ...merged, base: { ref: "develop" } }] });
+  await withEnv({ ...RUN_ENV, NEEDS: needs }, () => runReport(none.ctx as never));
+  assert.equal(none.writes.length, 0);
+  assert.ok(none.logs.some((l) => /info: .*no PR was merged as a1a1a1a1a1a1 into main/.test(l)));
+  // the lookup throws → a warning, the report still written, the job not failed
+  const err = harness({ event: "push", ref: "refs/heads/main", noPr: true, assoc: new Error("HTTP 403") });
+  await withEnv({ ...RUN_ENV, NEEDS: needs }, () => runReport(err.ctx as never));
+  assert.equal(err.failed(), "");
+  assert.equal(err.writes.length, 0);
+  assert.ok(err.logs.some((l) => /warning: could not look up the merged PR .*HTTP 403/.test(l)));
+  assert.equal(err.summary.length, 1);
+  // COMMENT_ON_PR false → no lookup, no comment (oci-build-cicd comments itself)
+  const quiet = harness({ event: "push", ref: "refs/heads/main", noPr: true, assoc: [merged] });
+  await withEnv({ ...RUN_ENV, NEEDS: needs, COMMENT_ON_PR: "false" }, () => runReport(quiet.ctx as never));
+  assert.equal(quiet.assocCalls.length, 0);
+  assert.equal(quiet.writes.length, 0);
+  assert.equal(quiet.summary.length, 1);
+});
+
+test("run: release build — header names the tag; summary_markdown carries the section for the release notes", async () => {
+  const needs = JSON.stringify({
+    "ref-build": { result: "skipped", outputs: {} },
+    "release-build": { result: "success", outputs: { image_subject: SUBJECT, effective_ref: "v1.2.3", provenance_attestation_url: `https://github.com/${REPO}/attestations/201` } },
+    "github-release": { result: "success", outputs: { release_id: "1" } },
+  });
+  const h = harness({ event: "push", ref: "refs/tags/v1.2.3", noPr: true });
+  await withEnv({ ...RUN_ENV, NEEDS: needs }, () => runReport(h.ctx as never));
+  assert.equal(h.failed(), "");
+  assert.equal(h.out.build_type, "release");
+  assert.equal(h.out.summary_markdown, h.out.markdown);
+  assert.ok(h.out.summary_markdown.startsWith("# 🔏 Build attestation — release build · `v1.2.3`\n"));
+  assert.match(h.out.summary_markdown, /\[Provenance #201\]/);
+  assert.equal(h.assocCalls.length, 0, "a tag push never looks up a PR");
+  assert.equal(h.writes.length, 0);
+});
+
+test("cosign fixture (real, OLD bundle format): claims that exist are extracted; the L3 claims do not exist → L1, said so", () => {
+  assert.match(FLUX._source, /fluxcd\/source-controller/);
+  const v = parseCosignVerify(JSON.stringify(FLUX.output), { digest: FLUX_DIGEST, identity: { regexp: "^https://github.com/fluxcd/", issuer: "https://token.actions.githubusercontent.com" } });
+  assert.equal(v.length, 1);
+  const c = v[0].cert;
+  assert.equal(c.issuer, "https://token.actions.githubusercontent.com");
+  assert.equal(c.subjectAlternativeName, "https://github.com/fluxcd/source-controller/.github/workflows/release.yml@refs/tags/v1.4.1");
+  assert.equal(c.sourceRepositoryURI, "https://github.com/fluxcd/source-controller");
+  assert.equal(c.sourceRepositoryDigest, "50035c6e85a52e73dc264b4414661b691fcd5663");
+  assert.equal(c.sourceRepositoryRef, "refs/tags/v1.4.1");
+  assert.equal(c.buildTrigger, "push");
+  // the claims classifyLevel needs for L2/L3 are NOT in cosign's output — and are not derived from the SAN
+  assert.equal(c.runnerEnvironment, undefined);
+  assert.equal(c.buildSignerURI, undefined);
+  assert.equal(c.buildConfigURI, undefined);
+  assert.equal(v[0].predicateType, "cosign signature (cosign container image signature)");
+  const r = rekorFromEntry(v[0].tlog);
+  assert.equal(r.kind, "public");
+  assert.equal(r.index, "134365715");
+  const lv = classifyLevel(c, T, "cosign");
+  assert.equal(lv.level, "L1");
+  assert.match(lv.reason, /cosign's JSON output carries no runner-environment, Build Signer or Build Config claim/);
+  assert.deepEqual(parseCosignVerify(JSON.stringify(FLUX.output), { digest: TRIVY_DIGEST }), [], "a signature for another digest is dropped");
+});
+
+test("cosign fixture (real, NEW bundle format — what cosign v3 writes): no claims at all; report what cosign enforced", () => {
+  assert.match(TRIVY._source, /aquasecurity\/trivy/);
+  const id = { regexp: `^https://github.com/${SIGNER}@`, issuer: "https://token.actions.githubusercontent.com" };
+  const v = parseCosignVerify(JSON.stringify(TRIVY.output), { digest: TRIVY_DIGEST, identity: id });
+  assert.equal(v.length, 2);
+  assert.equal(v[0].predicateType, "cosign signature (https://sigstore.dev/cosign/sign/v1)");
+  assert.deepEqual(Object.values(v[0].cert).filter(Boolean), [], "no claim invented");
+  assert.equal(v[0].tlog, undefined);
+  const subject = `ghcr.io/aquasecurity/trivy@${TRIVY_DIGEST}`;
+  const s = buildSection(base({ subject, repository: "aquasecurity/trivy", mode: "cosign", provenance: v[0], sbom: undefined, provenanceUrl: "" }));
+  assert.equal(s.level, "L1");
+  assert.match(s.md, /\*\*Status:\*\* ✅ verified \(cosign\)/);
+  assert.match(s.md, /\| Certificate identity \| not in cosign's JSON output — cosign enforced identity `\^https:\/\/github\.com\/ohanalabs-ai\/github-platform\/\.github\/workflows\/docker-multiarch-cicd\.yaml@`, issuer `https:\/\/token\.actions\.githubusercontent\.com` \|/);
+  assert.match(s.md, /log index not in cosign's JSON output \(new Sigstore bundle format\)/);
+  assert.match(s.md, /\| Build signer \| _not available — not in cosign's JSON output_ \|/);
+  assert.doesNotMatch(s.md, /search\.sigstore\.dev/);
 });
