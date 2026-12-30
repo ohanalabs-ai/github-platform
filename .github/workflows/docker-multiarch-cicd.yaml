@@ -468,17 +468,18 @@ jobs:
         id: pr_digest
         shell: bash
         env:
-          TARGET_SERVICE: ${{ steps.compose-metadata.outputs.target-service }}
-          # Pass the bake metadata JSON through the environment (NOT inlined into the
-          # shell body). The multi-arch provenance embeds Dockerfile RUN commands with
-          # single quotes and $(...) which break a single-quoted bash string.
-          META_JSON: ${{ steps.bake_pr.outputs.metadata }}
+          # Only the digest enters the environment, extracted by the runner with fromJSON().
+          # The whole bake metadata must never be an env var or be inlined into the script:
+          # bake-action forces BUILDX_METADATA_WARNINGS=true, and a large Dockerfile's lint warnings
+          # plus its provenance passed 128 KiB, the Linux limit for ONE env string, so the step could
+          # not start ("Argument list too long"). Inlined, the provenance's Dockerfile commands break
+          # the shell. The digest stays the build's own output, never a later lookup by tag.
+          DIGEST: ${{ fromJSON(steps.bake_pr.outputs.metadata || '{}')[steps.compose-metadata.outputs.target-service]['containerimage.digest'] || fromJSON(steps.bake_pr.outputs.metadata || '{}')['containerimage.digest'] || '' }}
           IMAGE_BASE: ${{ steps.vars.outputs.ghcr_image_base }}/pr/${{ steps.vars.outputs.pr }}
         run: |
           set -euo pipefail
-          DIGEST=$(printf '%s' "$META_JSON" | jq -r --arg t "$TARGET_SERVICE" '.[$t]["containerimage.digest"] // .["containerimage.digest"] // empty')
-          if [ -z "$DIGEST" ]; then
-            echo "::error::Digest not found in bake metadata"; exit 1
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::No sha256 digest in the bake metadata for this target"; exit 1
           fi
           echo "image_base=$IMAGE_BASE" >> "$GITHUB_OUTPUT"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
