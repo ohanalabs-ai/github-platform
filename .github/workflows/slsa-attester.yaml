@@ -51,8 +51,49 @@ on:
         default: ubuntu-latest
 
 jobs:
+  # The run summary (owner rule: every workflow summarizes what it did) is written BEFORE the attester, by this job:
+  # the attester refuses a second step in its own job, and a summary job AFTER it would be a job the attester waits
+  # for while that job waits for the attester (the deadlock described above). It also rejects a malformed digest
+  # before the attester starts. The attester's own result is in its job log and its job status.
+  plan:
+    name: 🧾 slsa-attester plan
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: 🧾 Validate the subject and summarize what the attester will do
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          SUBJECT_DIGEST: ${{ inputs.subject-digest }}
+          TIMEOUT: ${{ inputs.timeout }}
+          WATCH_JOBS: ${{ inputs.watch-jobs }}
+        with:
+          script: |
+            const digest = (process.env.SUBJECT_DIGEST || '').trim();
+            const timeout = (process.env.TIMEOUT || '').trim();
+            const watch = (process.env.WATCH_JOBS || '').trim();
+            const okDigest = /^sha256:[0-9a-f]{64}$/.test(digest);
+            const okTimeout = /^\d{1,4}(s|m|h)$/.test(timeout);
+            const code = (s) => '`' + String(s).replace(/[`\r\n|]/g, ' ').slice(0, 200) + '`';
+            await core.summary.addRaw([
+              '## 🧾 slsa-attester (experimental, slsa-attester v0.1.4)',
+              '',
+              '| | |',
+              '|---|---|',
+              `| Subject | ${okDigest ? code(digest) : '❌ not a sha256 digest'} |`,
+              `| Wait cap (timeout) | ${okTimeout ? code(timeout) : '❌ not a duration like 10m'} |`,
+              `| Waits for | ${watch ? code(watch) : 'every other job of this run (its own job excluded)'} |`,
+              '',
+              'The next job, **🧾 slsa-attester**, polls the run every 15 s until those jobs complete, then signs SLSA provenance over the subject.',
+              'The wait is for the run\'s other jobs, not for the transparency log. Its result is that job\'s status and log; its `provenance.intoto.json` stays on its runner (not uploaded, not attached to the image).',
+              '',
+            ].join('\n'), true).write();
+            if (!okDigest) core.setFailed('subject-digest must be sha256:<64 lowercase hex>');
+            if (!okTimeout) core.setFailed('timeout must be a duration like 10m');
+
   attest:
     name: 🧾 slsa-attester
+    needs: plan
     runs-on: ${{ inputs.github-actions-runner }}
     timeout-minutes: 30
     # experimental: an attester failure (or its timeout) is reported, never fatal to the caller's run
