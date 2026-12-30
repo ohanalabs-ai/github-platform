@@ -171,6 +171,9 @@ on:
         value: ${{ jobs.attest.outputs.signed || 'false' }}
       key-ref:
         value: ${{ jobs.attest.outputs.key-ref }}
+      tlog-index:
+        description: "tlog public / private: the deploy stamp's (provenance attestation's) transparency-log index, else empty"
+        value: ${{ jobs.attest.outputs.tlog-index }}
       scan-status:
         value: ${{ jobs.scan.outputs.status }}
       vuln-attested:

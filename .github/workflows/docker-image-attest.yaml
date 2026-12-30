@@ -152,6 +152,9 @@ on:
       sbom-attested:
         description: '"true" when an SPDX SBOM attestation was made and verified'
         value: ${{ jobs.attest.outputs.sbom-attested }}
+      tlog-index:
+        description: "mode provenance, tlog public / private: the provenance attestation's transparency-log index, else empty"
+        value: ${{ jobs.attest.outputs.tlog-index }}
 
 run-name: 🔏 attest ${{ inputs.image }}
 
@@ -171,6 +174,7 @@ jobs:
       builder-id: ${{ steps.attest.outputs.builder-id }}
       reason: ${{ steps.attest.outputs.reason }}
       sbom-attested: ${{ steps.attest.outputs.sbom-attested }}
+      tlog-index: ${{ steps.attest.outputs.tlog-index }}
     steps:
       # first: a later checkout into the workspace root would delete the helpers
       - name: 📥 the caller's repository (the pinned public key file)

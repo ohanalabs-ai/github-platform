@@ -172,6 +172,11 @@ export function verifyFlags(f: FlagInput): string[] {
 }
 
 /** A human link to a tlog entry ("" when none). */
+/** cosign's "tlog entry created with index: N" (sign / attest output) → "N", else "". */
+export function tlogIndex(out: string): string {
+  return /tlog entry created with index:\s*(\d+)/i.exec(out)?.[1] ?? "";
+}
+
 export function tlogLink(tlog: Tlog, index: string, rekorUrl = ""): string {
   if (!index || tlog === "none") return "";
   if (tlog === "public") return `https://search.sigstore.dev/?logIndex=${index}`;
