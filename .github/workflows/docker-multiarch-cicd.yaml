@@ -1601,7 +1601,9 @@ jobs:
           SIGNER_WORKFLOW: ${{ inputs.slsa-signer-workflow }}
           TRUSTED_SIGNERS: ${{ inputs.trusted-signer-workflows }}
           DECLARED_LEVEL: ${{ inputs.slsa-build-level }}
-          FAIL_ON_UNVERIFIED: "true"
+          # ref/release builds fail on ❌ exactly as before; an open-PR build (new to this job) only warns, so adding
+          # the report to PR runs cannot turn a green PR red. The ❌ is still in the summary and the PR comment.
+          FAIL_ON_UNVERIFIED: ${{ (github.event_name == 'pull_request' && github.event.action != 'closed') && 'false' || 'true' }}
           SCAN_MODE: ${{ inputs.scan }}
           TLOG: ${{ inputs.tlog }}
           REKOR_URL: ${{ inputs.rekor-url }}
