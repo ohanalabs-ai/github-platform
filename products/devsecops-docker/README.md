@@ -127,6 +127,16 @@ concurrency:
 PR builds still supersede each other per PR; push/dispatch (release) builds are never cancelled. The reusable's
 own group (`docker-multiarch-cicd.yaml`) is per event + PR number + image for the same reason.
 
+### Merge builds: `ref-build-on-merge`, and why concurrency does not help
+
+`ref-build` runs on `push` **and** on a merged `pull_request` `closed` event. A caller that builds on `push` to the merge
+target therefore gets two full builds of the merge commit; they are not reproducible, push the same tags
+(`<sha>`, `<branch>-<shortsha>`) with different digests, and only the push run is scanned and stamped, so the tag can end
+up on an unsigned image (artifact-keeper runs 52743055890 / 52743055800, 2026-12-30). Those callers should set
+`ref-build-on-merge: false` (default `true` keeps today's behaviour for callers whose `push` trigger has path filters).
+`pr-delete` still runs on close. The two events are different runs, so `concurrency` groups do not dedupe them (they only
+serialize). The embedded scan / stamp never run on a closed pull_request, whatever this input says.
+
 ## Planeo deploy stamp (scan + attest) — ONE job after any build
 
 Owner rule (2026-10-13): **scan + attestation is what every repository adds to meet the security

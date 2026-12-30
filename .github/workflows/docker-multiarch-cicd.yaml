@@ -55,6 +55,10 @@
 #       `tlog: public` — a PUBLIC repository only (the signer refuses it on a private one): the stamp lands in the public
 #       Rekor, so its repository, workflow and digest become public. `tlog: private` needs `rekor-url: https://<your Rekor>`;
 #       NO private Rekor is deployed yet, so it cannot succeed today. Callers pass the tailnet ids from `vars`, never secrets.
+#       The embedded jobs NEVER run on a `pull_request` closed event, whatever `ref-build-on-merge` says: a closed-event stamp
+#       would take the PR key pair (event_name == pull_request), wrong for a release image.
+#       Callers that also build on `push` to the merge target should set `ref-build-on-merge: false` (else two builds of one
+#       commit race for the same tags with different digests; only the push run is stamped).
 #       The embedded jobs need `needs: [pr-build, ref-build, release-build]`, run on pull_request (scan only, stamp off) and on
 #       push / dispatch / tag, and never on the PR-close path. Limits: `scan: scan-attest` nests four reusable levels
 #       (caller → this → docker-scan-attest → docker-image-attest, GitHub's maximum), so a caller that is itself a
@@ -205,6 +209,19 @@ on:
         required: false
         type: string
         default: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml
+      ref-build-on-merge:
+        description: >-
+          true (default — today's behaviour): `ref-build` also runs on a MERGED pull_request `closed` event. That is for
+          callers whose `push` trigger has path filters (the push may not fire for the merge). A caller that also builds
+          on `push` to the merge target gets TWO full builds of the same commit (a push run and a pull_request-closed
+          run); the build is not reproducible, so both push the same tags (`<sha>`, `<branch>-<shortsha>`) with DIFFERENT
+          digests, and the deploy stamp only exists on the push run's — whichever finishes last owns the tag, possibly an
+          unsigned image (ohanalabs-ai/artifact-keeper runs 52743055890 / 52743055800, 2026-12-30). Such callers should
+          set `false`: ref-build (and slsa / release / the embedded scan) then never run on pull_request closed;
+          `pr-delete` still does. Concurrency groups do NOT dedupe the two: they are different runs of different events.
+        required: false
+        type: boolean
+        default: true
       scan:
         description: >-
           Opt-in image scan after the build (see the header): none (default — builds only, today's behaviour) |
@@ -817,7 +834,7 @@ jobs:
     timeout-minutes: ${{ inputs.github-job-timeout-minutes }}
     if: |
       (github.event_name == 'push' && github.ref_type == 'branch') ||
-      (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true) ||
+      (inputs.ref-build-on-merge && github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true) ||
       github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.github-actions-runner }}
     outputs:
