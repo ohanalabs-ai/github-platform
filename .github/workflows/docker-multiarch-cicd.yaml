@@ -198,9 +198,9 @@ on:
         type: string
       slsa-build-level:
         description: >-
-          User-declared SLSA Build level for this pipeline. This value is
-          reported as workflow policy and is not detected or certified by
-          gh attestation verify.
+          User-declared SLSA Build level for this pipeline (1, 2 or 3). The 🔏 Build attestation
+          report prints it next to the level it DETECTS from the verified certificate claims and
+          says so when they differ; neither is a SLSA certification.
         required: false
         type: string
         default: "2"
@@ -209,6 +209,30 @@ on:
         required: false
         type: string
         default: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml
+      trusted-signer-workflows:
+        description: >-
+          🔏 Build attestation: reusable workflows (owner/repo/.github/workflows/<file>, comma/newline separated) whose
+          Build Signer URI can make the DETECTED level L3 (`https://github.com/<entry>@…`, github-hosted, and a signer
+          distinct from the caller's workflow). An entry of the wrong shape is dropped; if none is valid, nothing is L3.
+        required: false
+        type: string
+        default: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml
+      slsa-attester:
+        description: >-
+          Experimental, default off: add the `slsa-attester` job (slsa-framework/actions attest, slsa-attester v0.1.x)
+          that signs SLSA provenance over the image digest from a job of its own. Its output stays on its runner; it
+          waits for every other job of the run — see slsa-attester-watch-jobs before enabling it in a caller whose
+          other jobs `needs` this workflow.
+        required: false
+        type: boolean
+        default: false
+      slsa-attester-watch-jobs:
+        description: >-
+          slsa-attester: comma-separated job names the attester waits for (its `watch-jobs`); empty = every job of the
+          run. A caller job that `needs` this workflow can never finish before the attester, so leave it out here.
+        required: false
+        type: string
+        default: ""
       ref-build-on-merge:
         description: >-
           true (default — today's behaviour): `ref-build` also runs on a MERGED pull_request `closed` event. That is for
@@ -400,6 +424,12 @@ jobs:
       # `sign-pull-requests: true` stamp the PR digest with the PR key (never trusted by admission)
       build_identity: ${{ steps.build_identity.outputs.build-identity }}
       builder_id: ${{ steps.build_identity.outputs.builder-id }}
+      # 🔏 build attestation: what actions/attest-build-provenance / attest-sbom reported (displayed by slsa-report;
+      # the level never comes from these — slsa-report re-verifies). attest-sbom v1.4.1 reports no attestation id/url.
+      provenance_attestation_id: ${{ steps.attest_provenance_pr.outputs.attestation-id }}
+      provenance_attestation_url: ${{ steps.attest_provenance_pr.outputs.attestation-url }}
+      provenance_bundle_path: ${{ steps.attest_provenance_pr.outputs.bundle-path }}
+      sbom_bundle_path: ${{ steps.attest_sbom_pr.outputs.bundle-path }}
     steps:
       - name: 💾 Add swap (inputs.swap-size-gib)
         if: inputs.swap-size-gib > 0
@@ -638,6 +668,7 @@ jobs:
             await run({ core, exec, github, context });
 
       - name: Attest build provenance (PR)
+        id: attest_provenance_pr
         if: env.PUSH_ATTESTATIONS == 'true'
         uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
         with:
@@ -655,6 +686,7 @@ jobs:
           output-file: sbom-pr.spdx.json
 
       - name: Attest SBOM (PR)
+        id: attest_sbom_pr
         if: env.PUSH_ATTESTATIONS == 'true'
         uses: actions/attest-sbom@5026d3663739160db546203eeaffa6aa1c51a4d6 # v1.4.1
         with:
@@ -1491,20 +1523,29 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
 
+  # 🔏 Build attestation (actions/docker/build-attestation — TypeScript; replaces the deprecated bash action
+  # ohanalabs-ai/actions/docker/slsa-report@main). Runs for PR builds too. THIS job is the trust boundary: it re-verifies
+  # the digest itself (`gh attestation verify --format json`, or `cosign verify` on the keyless path) and computes the
+  # DETECTED SLSA Build Level from the verified certificate claims only. Outcomes (unchanged): ✅ verified · ❕ not
+  # attested (attestation-mode none / private repo / fork PR — informational) · ❌ an expected attestation does not
+  # verify (fails the job: fail-on-unverified). The `# 🔏 Build attestation` section goes to the job summary, into the
+  # image's ONE sticky `<!-- docker-meta… -->` comment (the PR, or the merged PR on its ref build; never on a fork PR)
+  # and, for a verified release, into the release notes. It does NOT wait for the optional `slsa-attester` job (that
+  # job waits for every other job of the run).
   slsa-report:
     name: 🛡️ slsa
     needs:
+      - pr-build
       - ref-build
       - release-build
       - github-release
+      - scan-attest
 
-    # For a ref event, release-build and prepare-release are skipped.
-    # For a tag event, ref-build is skipped.
-    # always() prevents those expected skips from automatically skipping
-    # this job.
+    # Only one build job runs per event; always() keeps the expected skips from skipping this job.
     if: |
       always() &&
       (
+        needs['pr-build'].result == 'success' ||
         needs['ref-build'].result == 'success' ||
         (
           needs['release-build'].result == 'success' &&
@@ -1513,7 +1554,7 @@ jobs:
       )
 
     runs-on: ${{ inputs.github-actions-runner }}
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     permissions:
       contents: write
@@ -1522,262 +1563,72 @@ jobs:
       artifact-metadata: read
       pull-requests: write
 
+    outputs:
+      level: ${{ steps.report.outputs.level }}
+      status: ${{ steps.report.outputs.status }}
+      verified: ${{ steps.report.outputs.verified }}
+
     steps:
-      - name: Resolve SLSA report inputs
-        id: report_vars
-        shell: bash
-        env:
-          REF_RESULT: ${{ needs['ref-build'].result }}
-          REF_SUBJECT: ${{ needs['ref-build'].outputs.image_subject }}
-          REF_IMAGE_BASE: ${{ needs['ref-build'].outputs.image_base }}
-          REF_DIGEST: ${{ needs['ref-build'].outputs.image_digest }}
-          REF_NAME: ${{ needs['ref-build'].outputs.effective_ref }}
-          REF_TITLE: ${{ needs['ref-build'].outputs.report_title }}
-          RELEASE_RESULT: ${{ needs['release-build'].result }}
-          RELEASE_SUBJECT: ${{ needs['release-build'].outputs.image_subject }}
-          RELEASE_IMAGE_BASE: ${{ needs['release-build'].outputs.image_base }}
-          RELEASE_DIGEST: ${{ needs['release-build'].outputs.image_digest }}
-          RELEASE_REF_NAME: ${{ needs['release-build'].outputs.effective_ref }}
-          RELEASE_TITLE: ${{ needs['release-build'].outputs.report_title }}
-        run: |
-          set -euo pipefail
+      - name: 📦 build-attestation helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .build-attestation
+          sparse-checkout: |
+            actions/docker/build-attestation
+            actions/docker/image-security
+          persist-credentials: false
 
-          if [ "${RELEASE_RESULT}" = "success" ]; then
-            SUBJECT="${RELEASE_SUBJECT}"
-            IMAGE_BASE="${RELEASE_IMAGE_BASE}"
-            DIGEST="${RELEASE_DIGEST}"
-            REF_NAME="${RELEASE_REF_NAME}"
-            TITLE="${RELEASE_TITLE}"
-            BUILD_TYPE="release"
-          elif [ "${REF_RESULT}" = "success" ]; then
-            SUBJECT="${REF_SUBJECT}"
-            IMAGE_BASE="${REF_IMAGE_BASE}"
-            DIGEST="${REF_DIGEST}"
-            REF_NAME="${REF_NAME}"
-            TITLE="${REF_TITLE}"
-            BUILD_TYPE="ref"
-          else
-            echo "::error::No successful build is available for SLSA verification."
-            exit 1
-          fi
-
-          if [ -z "${SUBJECT}" ] ||
-             [ -z "${IMAGE_BASE}" ] ||
-             [ -z "${DIGEST}" ] ||
-             [ -z "${REF_NAME}" ]; then
-            echo "::error::The successful build did not provide all required SLSA inputs."
-            echo "::error::Subject: ${SUBJECT:-<empty>}"
-            echo "::error::Image base: ${IMAGE_BASE:-<empty>}"
-            echo "::error::Digest: ${DIGEST:-<empty>}"
-            echo "::error::Ref name: ${REF_NAME:-<empty>}"
-            exit 1
-          fi
-
-          if [ -z "${TITLE}" ]; then
-            if [ "${BUILD_TYPE}" = "release" ]; then
-              TITLE="SLSA verification (release build)"
-            else
-              TITLE="SLSA verification (merge/ref build)"
-            fi
-          fi
-
-          {
-            echo "subject=${SUBJECT}"
-            echo "image_base=${IMAGE_BASE}"
-            echo "digest=${DIGEST}"
-            echo "ref_name=${REF_NAME}"
-            echo "title=${TITLE}"
-            echo "build_type=${BUILD_TYPE}"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "## 🛡️ SLSA report inputs"
-            echo ""
-            echo "| Property | Value |"
-            echo "|---|---|"
-            echo "| Build type | \`${BUILD_TYPE}\` |"
-            echo "| Ref | \`${REF_NAME}\` |"
-            echo "| Image | \`${IMAGE_BASE}\` |"
-            echo "| Digest | \`${DIGEST}\` |"
-            echo "| Subject | \`${SUBJECT}\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Login to GHCR
-        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
+      - name: 🔑 Login to GHCR (read — gh attestation verify / cosign resolve the digest)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
         with:
           registry: ${{ inputs.registry }}
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # One verifier for every mechanism (ohanalabs-ai/actions PR #3):
-      #   github -> gh attestation verify;  cosign -> cosign verify (+ verify-attestation);
-      #   auto   -> GitHub first, cosign fallback. attestations-pushed tells it whether a
-      #   missing GitHub attestation is informational (❕) or a failure (❌).
-      - name: Verify SLSA provenance
+      - name: 🔧 Install cosign (attestation-mode cosign)
+        if: env.ATTEST_MODE == 'cosign'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: 🔏 Build attestation (verify + detected SLSA level + sticky comment)
         id: report
-        uses: ohanalabs-ai/actions/docker/slsa-report@main
-        with:
-          subject: ${{ steps.report_vars.outputs.subject }}
-          image-base: ${{ steps.report_vars.outputs.image_base }}
-          digest: ${{ steps.report_vars.outputs.digest }}
-          signer-workflow: ${{ inputs.slsa-signer-workflow }}
-          slsa-build-level: ${{ inputs.slsa-build-level }}
-          ref-name: ${{ steps.report_vars.outputs.ref_name }}
-          title: ${{ steps.report_vars.outputs.title }}
-          mechanism: ${{ env.ATTEST_MODE == 'none' && 'github' || env.ATTEST_MODE }}
-          attestations-pushed: ${{ env.PUSH_ATTESTATIONS }}
-          cosign-identity-regexp: ${{ env.ATTEST_MODE != 'github' && format('^https://github.com/{0}@', inputs.slsa-signer-workflow) || '' }}
-          fail-on-unverified: "true"
-
-      - name: Summarize verification result
-        shell: bash
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
-          BUILD_TYPE: ${{ steps.report_vars.outputs.build_type }}
-          REF_NAME: ${{ steps.report_vars.outputs.ref_name }}
-          SUBJECT: ${{ steps.report_vars.outputs.subject }}
-          MODE: ${{ steps.report.outputs.attested_by }}
-          STATUS: ${{ steps.report.outputs.status }}
-          VERIFIED: ${{ steps.report.outputs.verified }}
-          DECLARED_SLSA_BUILD_LEVEL: ${{ steps.report.outputs.declared_slsa_build_level }}
-          REPORT: ${{ steps.report.outputs.summary_markdown }}
-        run: |
-          set -euo pipefail
-
-          REPOSITORY_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
-          WORKFLOW_RUN_URL="${REPOSITORY_URL}/actions/runs/${GITHUB_RUN_ID}"
-
-          {
-            echo ""
-            echo "## SLSA verification result"
-            echo ""
-            echo "| Property | Value |"
-            echo "|---|---|"
-            echo "| Build type | \`${BUILD_TYPE}\` |"
-            echo "| Ref | \`${REF_NAME}\` |"
-            echo "| Attested by | \`${MODE}\` (${STATUS}) |"
-            echo "| Verified | \`${VERIFIED}\` |"
-            echo "| Subject | \`${SUBJECT}\` |"
-            echo "| Workflow run | [View workflow run](${WORKFLOW_RUN_URL}) |"
-            echo "| Declared SLSA Build level | \`${DECLARED_SLSA_BUILD_LEVEL}\` |"
-            echo ""
-            printf '%s\n' "${REPORT}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Comment merged PR with SLSA report
-        if: |
-          steps.report_vars.outputs.build_type == 'ref' &&
-          needs['ref-build'].outputs.comment_enabled == 'true'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
-        env:
-          IMAGE: ${{ steps.report_vars.outputs.image_base }}
-          DIGEST: ${{ steps.report_vars.outputs.digest }}
-          SUBJECT: ${{ steps.report_vars.outputs.subject }}
-          REF_NAME: ${{ steps.report_vars.outputs.ref_name }}
-          PR_NUMBER: ${{ needs['ref-build'].outputs.pr_number }}
-          IMAGE_TAG: ${{ needs['ref-build'].outputs.image_tag }}
-          IMAGE_SUFFIX: ${{ needs['ref-build'].outputs.image_suffix }}
-          VERIFIED: ${{ steps.report.outputs.verified }}
-          ATTESTED_BY: ${{ steps.report.outputs.attested_by }}
-          STATUS: ${{ steps.report.outputs.status }}
-          SLSA_REPORT: ${{ steps.report.outputs.summary_markdown }}
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_WORKFLOW: ${{ inputs.slsa-signer-workflow }}
+          TRUSTED_SIGNERS: ${{ inputs.trusted-signer-workflows }}
+          DECLARED_LEVEL: ${{ inputs.slsa-build-level }}
+          FAIL_ON_UNVERIFIED: "true"
+          SCAN_MODE: ${{ inputs.scan }}
+          TLOG: ${{ inputs.tlog }}
+          REKOR_URL: ${{ inputs.rekor-url }}
+          PUBLIC_KEY: ${{ inputs.public-key }}
+          SLSA_ATTESTER: ${{ inputs.slsa-attester }}
+          # pr-build's sticky-comment marker uses the raw input; ref-build's uses its normalized image_suffix output
+          PR_IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
         with:
           script: |
-            const { owner, repo } = context.repo;
-            const issueNumber = Number(process.env.PR_NUMBER);
-            const suffix = process.env.IMAGE_SUFFIX;
-            const marker = `<!-- docker-meta${suffix ? ': ' + suffix : ''} -->`;
-
-            if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-              core.setFailed(
-                `Invalid pull request number: ${process.env.PR_NUMBER}`
-              );
-              return;
-            }
-
-            const image = process.env.IMAGE;
-            const imageTag = process.env.IMAGE_TAG.trim();
-            const [, org, pkgPath] = image.match(/ghcr\.io\/([^/]+)\/(.+)/) || [];
-            const encoded = pkgPath ? pkgPath.split('/').map(encodeURIComponent).join('%2F') : '';
-            const packageUrl = org
-              ? `https://github.com/orgs/${org}/packages/container/package/${encoded}`
-              : `${context.serverUrl}/${owner}/${repo}/pkgs/container/${encodeURIComponent(repo)}`;
-            const workflowRunUrl =
-              `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
-
-            const body = [
-              marker,
-              `## Docker image metadata — \`${imageTag}\``,
-              '',
-              '| Property | Value |',
-              '|---|---|',
-              `| Ref | \`${process.env.REF_NAME}\` |`,
-              `| Image | [${image}](${packageUrl}) |`,
-              `| Digest | \`${process.env.DIGEST}\` |`,
-              `| Subject | \`${process.env.SUBJECT}\` |`,
-              `| Provenance | ${process.env.VERIFIED === 'true' ? '✅ verified (' + process.env.ATTESTED_BY + ')' : (process.env.STATUS === 'not-attested' ? '❕ not attested (informational)' : '❌ verification failed')} |`,
-              `| Workflow run | [View verification run](${workflowRunUrl}) |`,
-              '',
-              '**Tags**',
-              '```',
-              imageTag,
-              '```',
-              '',
-              process.env.SLSA_REPORT || '',
-            ].join('\n');
-
-            const comments = await github.paginate(
-              github.rest.issues.listComments,
-              {
-                owner,
-                repo,
-                issue_number: issueNumber,
-                per_page: 100
-              }
-            );
-
-            const previous = comments.find(comment =>
-              comment.user?.type === 'Bot' &&
-              comment.body?.includes(marker)
-            );
-
-            if (previous) {
-              await github.rest.issues.updateComment({
-                owner,
-                repo,
-                comment_id: previous.id,
-                body
-              });
-
-              core.notice(
-                `Updated SLSA report on pull request #${issueNumber}.`
-              );
-            } else {
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: issueNumber,
-                body
-              });
-
-              core.notice(
-                `Added SLSA report to pull request #${issueNumber}.`
-              );
-            }
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.build-attestation/actions/docker/build-attestation/run.ts`);
+            await run({ core, exec, github, context });
 
       - name: Add SLSA report and publish GitHub release
         if: |
-          steps.report_vars.outputs.build_type == 'release' &&
+          steps.report.outputs.build_type == 'release' &&
           steps.report.outputs.verified == 'true'
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           RELEASE_ID: ${{ needs['github-release'].outputs.release_id }}
           RELEASE_URL: ${{ needs['github-release'].outputs.release_url }}
-          TAG_NAME: ${{ steps.report_vars.outputs.ref_name }}
-          IMAGE: ${{ steps.report_vars.outputs.image_base }}
-          DIGEST: ${{ steps.report_vars.outputs.digest }}
-          SUBJECT: ${{ steps.report_vars.outputs.subject }}
+          TAG_NAME: ${{ needs['release-build'].outputs.effective_ref }}
+          IMAGE: ${{ needs['release-build'].outputs.image_base }}
+          DIGEST: ${{ needs['release-build'].outputs.image_digest }}
+          SUBJECT: ${{ steps.report.outputs.subject }}
           VERIFIED: ${{ steps.report.outputs.verified }}
-          SLSA_REPORT: ${{ steps.report.outputs.summary_markdown }}
+          # the `# 🔏 Build attestation` section (actions/docker/build-attestation)
+          SLSA_REPORT: ${{ steps.report.outputs.markdown }}
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -1863,6 +1714,33 @@ jobs:
               `Published verified release ${tag}: ` +
               `${process.env.RELEASE_URL || tagUrl}`
             );
+
+  # 🧾 Optional (inputs.slsa-attester, default off; experimental — slsa-attester v0.1.x): slsa-framework's attester
+  # watches this workflow run and signs SLSA provenance over the image digest with THIS job's identity. It refuses a
+  # job with any other step, so there is exactly one. Its provenance.intoto.json stays on this runner: it is not
+  # uploaded and not attached to the image in this change (an upload would be a second step). The attester waits for
+  # EVERY other job of the run (callers' jobs included) unless slsa-attester-watch-jobs narrows it, so no job may
+  # `needs` it — a caller job that needs this workflow would deadlock until the attester's 20m timeout.
+  slsa-attester:
+    name: 🧾 slsa-attester (experimental)
+    needs: [pr-build, ref-build]
+    if: always() && inputs.slsa-attester && (needs.pr-build.result == 'success' || needs.ref-build.result == 'success')
+    runs-on: ${{ inputs.github-actions-runner }}
+    timeout-minutes: 30
+    permissions:
+      id-token: write
+      actions: read
+      contents: read
+    steps:
+      - name: 🧾 SLSA provenance of the run (slsa-framework/actions attest, slsa-attester v0.1.4)
+        uses: slsa-framework/actions/attest/actions@79b282f8ea9f0c8da23b975c0f7f92deb493ac89 # main 2026-12-22 (no tag carries attest/actions; attester v0.1.4)
+        with:
+          build-from-source: "false"
+          version: "v0.1.4"
+          verify: "true"
+          collect-artifacts: "false"
+          subjects: ${{ needs.pr-build.outputs.image_digest || needs.ref-build.outputs.image_digest }}
+          watch-jobs: ${{ inputs.slsa-attester-watch-jobs }}
 
   # 🐳 Cloud-native Docker review + the computed build graph (inputs.docker-review). Read-only on the repo; its only
   # write is the reviewer's sticky PR comment. Never blocks the build: a reviewer failure is reported, not fatal.

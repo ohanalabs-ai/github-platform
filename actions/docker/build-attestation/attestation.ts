@@ -247,6 +247,7 @@ export function buildSection(i: SectionInput): SectionResult {
   w("# 🔏 Build attestation"); w();
   w(`**Status:** ${statusLine(i.status, i.provenance?.source || "none", i.forkPr)}`); w();
   w(`**Detected SLSA Build Level:** ${lv.level} — ${lv.reason}.`);
+  w();
   if (declared) w(`**Declared SLSA Build Level:** ${declared}${declared === lv.level ? " (matches the detected level)" : ` — **differs from the detected level ${lv.level}**`}.`);
   else w(`**Declared SLSA Build Level:** ${code(i.declaredLevel, 20)} (not a level 0–3).`);
   w(); w(`> ${CAVEAT}`); w();
