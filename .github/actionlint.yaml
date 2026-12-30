@@ -47,6 +47,11 @@ paths:
   .github/workflows/vault-transit-sign.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # docker-multiarch-cicd.yaml checks out actions/docker/build-graph the same way (its embedded scan jobs call
+  # docker-image-security.yaml / docker-scan-attest.yaml).
+  .github/workflows/docker-multiarch-cicd.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'
   # docker-image-attest.yaml, docker-scan-attest.yaml and vionix-signing-canary.yaml check out actions/docker/attest
   # (+ actions/build/signer/vault-transit) the same way.
   .github/workflows/docker-image-attest.yaml:

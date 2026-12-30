@@ -184,7 +184,57 @@ never sign; the release key is refused on a PR (`policy.ts` `decide()`, re-check
 A push/dispatch on a signing ref that
 ends **without** a stamp fails the summary job (the stamp was expected). Secretless: the tailnet join
 uses the org's Tailscale OIDC federated identity and the Vault login GitHub OIDC (role
-`gha-<org>-image-signer`); the repo needs no secret. Outputs: `stamped`, `key-ref`, `scan-status`.
+`gha-<org>-image-signer`); the repo needs no secret. Outputs: `stamped`, `key-ref`, `scan-status`, `vuln-attested`, `report-artifact`. Opt-ins: `attest-vuln: true` (also attest the scan result, cosign `vuln`, after the provenance stamp), `keeper-url` / `keeper-repository`.
+
+## Two shapes: a separate job, or embedded in the build
+
+The same reusables serve both; the caller chooses. **Default: neither** — `docker-multiarch-cicd.yaml` only builds.
+
+**(a) A separate job** (above): the caller adds `docker-image-security.yaml` or `docker-scan-attest.yaml` after the build.
+
+**(b) Embedded**: the caller sets inputs on the build job, and the build workflow runs the scan / the stamp itself
+(`needs` its build jobs, uses their `image_ref`, `build_identity`, `builder_id`; never on the PR-close path):
+
+```yaml
+jobs:
+  docker:
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@main
+    permissions: { contents: write, packages: write, id-token: write, attestations: write, artifact-metadata: write, pull-requests: write }
+    with:
+      docker-compose-file-name: docker-compose.yaml
+      scan: scan-attest               # none (default) | scan | scan-attest
+      severity-threshold: HIGH        # "" = CRITICAL for scan, NONE (report only) for scan-attest
+      attest-vuln: true               # also attest the scan result (cosign `vuln`) once the provenance stamp exists
+      keeper-url: https://artifactkeeper.platform.planeo.dev
+      tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}   # org variables, not secrets
+      tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
+```
+
+| Input | Default | |
+|---|---|---|
+| `scan` | `none` | `none` · `scan` (`docker-image-security`: report + policy gate) · `scan-attest` (`docker-scan-attest`: scan, then the Planeo deploy stamp) |
+| `severity-threshold` / `ignore-unfixed` | `""` / `false` | `""` = the nested default (`CRITICAL` for `scan`, `NONE` for `scan-attest`); a failed gate means no stamp |
+| `attest-vuln` | `false` | `scan-attest` only: a second `docker-image-attest` job (`mode: vuln`) with the provenance job's key / role / tlog, only after the provenance stamp |
+| `tlog`, `rekor-url`, `public-key`, `signing-refs` | `none`, `""`, `""`, `refs/heads/main,refs/heads/develop` | `scan-attest` only, as in `docker-scan-attest.yaml` |
+| `keeper-url`, `keeper-repository` | `""` | links into Artifact Keeper in the scan report |
+| `tailscale-oauth-client-id`, `tailscale-audience` | `""` | `scan-attest` only; pass `vars.TS_FEDERATED_*` (identifiers, not secrets) |
+| outputs | | `scan-status`, `stamped`, `vuln-attested` |
+
+Transparency log of the stamp (`tlog`):
+
+```yaml
+      tlog: public                    # PUBLIC repositories only (the signer refuses it on a private one): the stamp's
+                                      # repository, workflow and digest go to the public Rekor
+      # or
+      tlog: private
+      rekor-url: https://rekor.example.org   # NO private Rekor is deployed yet — this cannot succeed today
+```
+
+**Limits.** The embedded nested jobs ask for less than the permissions this workflow already needs
+(`contents: read`, `packages: write`, `id-token: write`, `attestations: read`, `pull-requests: write`), so a caller
+that works today needs no new grant. `scan: scan-attest` nests four reusable levels (caller → build → `docker-scan-attest`
+→ `docker-image-attest`, GitHub's maximum): a caller that is itself a reusable workflow must use shape (a) or `scan: scan`.
+A large Trivy result can exceed a transparency log's entry limit with `attest-vuln` and `tlog: public|private`.
 
 ## Sign with the org's key: build → scan → attest
 

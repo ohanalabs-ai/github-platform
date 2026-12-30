@@ -39,9 +39,14 @@ this reusable. An empty `image` (nothing built, e.g. a closed PR) skips the scan
 | `ignore-unfixed` | `false` | Only findings with a fixed version count against the threshold; all stay in the report |
 | `sbom-source` | `build` | `build`: the SPDX SBOM the build attested to the image (GitHub attestation, else cosign), falling back to Syft when absent; `generate`: always Syft |
 | `add-pr-comment` | `true` | One sticky PR comment per image on `pull_request` runs |
+| `keeper-url` | `""` | Artifact Keeper web URL (https only; anything else is ignored with a warning): the report gains links into Keeper's findings, scans and package search |
+| `keeper-repository` | `""` | Keeper repository key: narrows the package-search link and adds a link to the repository |
 
 Outputs: `status` (`pass` / `policy-fail` / `skipped`), `critical-count`, `high-count`,
-`blocking-count`, `image-digest`. Artifact `image-security-report`: the SBOM, Trivy JSON, report.
+`blocking-count`, `image-digest`, `report-artifact`, `vuln-predicate-path`. Artifact
+`image-security-report-<repo>-<digest12>` (unique per image): the SBOM, Trivy JSON, Trivy/DB version, report, and
+`vuln-predicate.json` — the cosign `vuln` predicate that `docker-scan-attest.yaml` (`attest-vuln: true`) signs with
+`docker-image-attest.yaml` `mode: vuln`.
 
 ## SBOM: reuse the build's
 
@@ -58,8 +63,15 @@ The same format as Vionix's `actions/docker/sbom-reporter` (used by the `sbom` j
 `docker-compose-devsecops-check-workflow.yaml` in Viasat/vionix and ohanalabs-ai/oahana-github):
 `# :jigsaw: SBOM Report`, `## :whale: <image>`, `* Revision:`, a collapsed
 `|Dependency|Version|Type|` table, written to the job summary and a sticky PR comment keyed by
-image. Below it: a vulnerability section with the policy, totals and fixable counts per severity,
-and the blocking findings.
+image. Below it, **also with `severity-threshold: NONE`**: the Trivy and vulnerability-DB versions (from
+`trivy version --format json`, "unknown" when unavailable), the policy and gate result, totals / fixable / unfixed per
+severity, the top fixes ("upgrade X to ≥ Y fixes N"), and **every finding** — one collapsible section per severity
+(CRITICAL and HIGH open) with the id linked to Trivy's `PrimaryURL` (https) or to avd.aquasec.com, package, installed,
+fixed, target/type and title. Trivy and SBOM strings are escaped before they reach a table. The markdown is kept under
+60 000 characters (GitHub's limit is 65 536): the lowest severities' rows are dropped first and counted
+("… N more findings in the `<artifact>` artifact"). With `keeper-url`, an Artifact Keeper section links to Keeper's
+CRITICAL / HIGH findings, scans, package search for this image and its repository; Keeper shows data for the image only
+once it is stored in or proxied through a Keeper repository. The sticky PR comment ends with the run URL.
 
 ## Supply-chain notes
 
