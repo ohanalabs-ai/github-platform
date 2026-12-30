@@ -23,7 +23,7 @@ without a Dockerfile (Bazel, Nix, or Bazel with Nix toolchains), push it with cr
 | `cosign.ts` | 🔏 `attestation-mode: cosign` (keyless; same SLSA predicate as the Docker workflow) |
 | `dockerhub.ts` | 🐋 optional release mirror with `crane copy` |
 | `release.ts` | 📝 draft release (prepare) and the SLSA section + publish |
-| `slsa.ts` | 🛡️ the slsa-report job's input resolution and result summary |
+| `slsa.ts` | 🛡️ the slsa-report job's input resolution and result summary; the verification itself is [`actions/docker/build-attestation`](../docker/build-attestation/README.md) (`COMMENT_ON_PR: "false"` — `comment.ts` embeds its `summary_markdown`) |
 
 Licences of the toolchain (`license.spdx_id` of each repository, checked 2026-12-01): bazelbuild/bazel Apache-2.0,
 bazelbuild/bazelisk Apache-2.0, google/go-containerregistry (crane) Apache-2.0; for builder nix NixOS/nix LGPL-2.1
