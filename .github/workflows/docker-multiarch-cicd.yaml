@@ -1470,16 +1470,6 @@ jobs:
     runs-on: ${{ inputs.github-actions-runner }}
     timeout-minutes: 5
 
-    # One tag starts one workflow PER IMAGE (vote, result, worker, seed): serialize their find-or-create on a
-    # repository-wide group keyed on the tag. Groups are shared by every workflow of the repo, so the four callers meet
-    # here. queue: max keeps every waiting run (FIFO, up to 100); the default `single` would CANCEL the older pending one.
-    # cancel-in-progress stays false (GitHub rejects it together with queue: max). release.ts findOrCreate's
-    # re-list-and-dedupe stays as the backstop.
-    concurrency:
-      group: release-draft-${{ github.ref }}
-      cancel-in-progress: false
-      queue: max
-
     permissions:
       contents: write
 
@@ -1574,14 +1564,6 @@ jobs:
 
     runs-on: ${{ inputs.github-actions-runner }}
     timeout-minutes: 10
-
-    # Tag builds: the per-image workflows each write their own 🔏 section into the SAME release body, so they queue on one
-    # group per tag (FIFO, queue: max — the default would cancel older pending runs). Every other event gets a group of its
-    # own (run id + image), so PR and branch builds never wait on each other here.
-    concurrency:
-      group: ${{ github.ref_type == 'tag' && format('release-notes-{0}', github.ref) || format('slsa-report-{0}-{1}-{2}', github.run_id, inputs.image-name-suffix, inputs.docker-compose-target-service) }}
-      cancel-in-progress: false
-      queue: max
 
     permissions:
       contents: write
