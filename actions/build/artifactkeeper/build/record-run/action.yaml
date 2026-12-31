@@ -1,0 +1,272 @@
+name: "🧾 Artifact Keeper: record this run as a build"
+description: >-
+  Records the whole caller run as ONE Keeper build: the status from toJSON(needs), every job with its conclusion and
+  link (Actions API), optional image / SBOM / attestations / scan in build-record.v1 metadata, then ak builds create →
+  add-artifacts → update. Takes a URL and a token only: it never joins a network, never fetches a credential and
+  defines no concurrency — the caller's job does those (see CONTRIBUTING.md). The job needs `actions: read`.
+inputs:
+  keeper-url:
+    description: "The Keeper instance (https). Empty → nothing is recorded (the summary says so)"
+    required: false
+    default: ""
+  keeper-token:
+    description: "A Keeper API token with write:artifacts, fetched by the CALLER's job (e.g. from Vault). Masked; never on argv"
+    required: false
+    default: ""
+  needs-json:
+    description: "toJSON(needs) of the caller's record job: the overall status comes from its results"
+    required: true
+  build-name:
+    description: "The Keeper build name. Empty → <owner>/<repo>/<workflow name>"
+    required: false
+    default: ""
+  image-ref:
+    description: "Optional: the built image (repo@sha256:…), recorded in metadata.image"
+    required: false
+    default: ""
+  image-digest:
+    description: "Optional: the image digest (sha256:<hex> or <hex>)"
+    required: false
+    default: ""
+  image-keeper-path:
+    description: "Optional: the image's path in Keeper (no ':'). With image-digest, attaches the artifact name:<path>:<hex>:<size>:image"
+    required: false
+    default: ""
+  image-size-bytes:
+    description: "The image size in bytes for that artifact. Empty → 0 (unknown)"
+    required: false
+    default: ""
+  image-artifact-name:
+    description: "The artifact name. Empty → the image repository's last segment"
+    required: false
+    default: ""
+  sbom-format:
+    description: "Optional metadata.sbom.format, e.g. spdx-json"
+    required: false
+    default: ""
+  sbom-sha256:
+    description: "Optional metadata.sbom.sha256: 64 hex characters, no sha256: prefix"
+    required: false
+    default: ""
+  sbom-artifact-name:
+    description: "Optional metadata.sbom.artifact_name: the workflow artifact holding the SBOM"
+    required: false
+    default: ""
+  attestations-json:
+    description: 'Optional JSON array (≤ 16 KiB, ≤ 20): [{"kind","id","url","rekor_log_index"}]; other keys dropped'
+    required: false
+    default: ""
+  scan-json:
+    description: 'Optional JSON object (≤ 8 KiB): {"scanner":"trivy","counts":{"critical":0,"high":2}}'
+    required: false
+    default: ""
+  ak-version:
+    description: "The ak CLI release (pinned in actions/build/artifactkeeper/install.ts)"
+    required: false
+    default: "1.12.0"
+  fail-on-error:
+    description: "true → a failed record fails the step (and the caller's job). Default: the summary reports it and the job's result stands"
+    required: false
+    default: "false"
+outputs:
+  recorded:
+    description: '"true" when the build was created and its status set'
+    value: ${{ steps.update.outcome == 'success' && 'true' || 'false' }}
+  build-id:
+    description: "The Keeper build id (empty when skipped or failed)"
+    value: ${{ steps.id.outputs.build-id }}
+  status:
+    description: "The status computed from needs-json: success | failed | cancelled (empty when skipped)"
+    value: ${{ steps.decide.outputs.status }}
+runs:
+  using: composite
+  steps:
+    - name: 🧭 record or skip, and the run's status
+      id: decide
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        KEEPER_URL: ${{ inputs.keeper-url }}
+        KEEPER_TOKEN_SET: ${{ inputs.keeper-token != '' }}
+        NEEDS_JSON: ${{ inputs.needs-json }}
+        EVENT_NAME: ${{ github.event_name }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        REPOSITORY: ${{ github.repository }}
+      with:
+        script: |
+          const { decide } = await import(`${process.env.LIB}/record.ts`);
+          await decide({ core, exec, github, context });
+
+    - name: 🧾 the run's jobs → build-record.v1 metadata
+      id: collect
+      if: steps.decide.outputs.record == 'true'
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        JOB_WORKFLOW_REF: ${{ github.workflow_ref }}
+        BUILD_NAME: ${{ inputs.build-name }}
+        IMAGE_REF: ${{ inputs.image-ref }}
+        IMAGE_DIGEST: ${{ inputs.image-digest }}
+        IMAGE_KEEPER_PATH: ${{ inputs.image-keeper-path }}
+        IMAGE_SIZE: ${{ inputs.image-size-bytes }}
+        IMAGE_ARTIFACT_NAME: ${{ inputs.image-artifact-name }}
+        SBOM_FORMAT: ${{ inputs.sbom-format }}
+        SBOM_SHA256: ${{ inputs.sbom-sha256 }}
+        SBOM_ARTIFACT_NAME: ${{ inputs.sbom-artifact-name }}
+        ATTESTATIONS_JSON: ${{ inputs.attestations-json }}
+        SCAN_JSON: ${{ inputs.scan-json }}
+      with:
+        script: |
+          const { collect } = await import(`${process.env.LIB}/record.ts`);
+          await collect({ core, exec, github, context });
+
+    - name: 🧮 ak builds create arguments
+      id: prep-create
+      if: steps.collect.outcome == 'success' && steps.collect.outputs.metadata != ''
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        BUILD_NAME: ${{ steps.collect.outputs.build-name }}
+        BUILD_NUMBER: ${{ steps.collect.outputs.build-number }}
+        AGENT: github-actions
+        STARTED_AT: ${{ steps.collect.outputs.started-at }}
+        VCS_URL: ${{ steps.collect.outputs.vcs-url }}
+        VCS_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        VCS_BRANCH: ${{ steps.collect.outputs.vcs-branch }}
+        VCS_MESSAGE: ${{ steps.collect.outputs.vcs-message }}
+        METADATA: ${{ steps.collect.outputs.metadata }}
+      with:
+        script: |
+          const { prepareCreate } = await import(`${process.env.LIB}/record.ts`);
+          await prepareCreate({ core, exec, github, context });
+
+    - name: ⬇️ install ak ${{ inputs.ak-version }} (sha256-pinned)
+      id: install
+      if: steps.prep-create.outputs.args != ''
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_VERSION: ${{ inputs.ak-version }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/install.ts`);
+          await run({ core, exec, github, context });
+
+    - name: 🧾 ak builds create
+      id: create
+      if: steps.install.outcome == 'success'
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_URL: ${{ inputs.keeper-url }}
+        AK_TOKEN_IN: ${{ inputs.keeper-token }}
+        AK_ARGS: ${{ steps.prep-create.outputs.args }}
+        AK_FORMAT_IN: json
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });
+
+    - name: 🆔 build id
+      id: id
+      if: steps.create.outcome == 'success'
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        OUTPUT_FILE: ${{ steps.create.outputs.output-file }}
+      with:
+        script: |
+          const { readBuildId } = await import(`${process.env.LIB}/record.ts`);
+          await readBuildId({ core, exec, github, context });
+
+    - name: 🧮 ak builds add-artifacts arguments
+      id: prep-artifacts
+      if: steps.id.outputs.build-id != '' && steps.collect.outputs.artifacts != ''
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        BUILD_ID: ${{ steps.id.outputs.build-id }}
+        ARTIFACTS: ${{ steps.collect.outputs.artifacts }}
+      with:
+        script: |
+          const { prepareArtifacts } = await import(`${process.env.LIB}/record.ts`);
+          await prepareArtifacts({ core, exec, github, context });
+
+    - name: 📎 ak builds add-artifacts (the image)
+      id: artifacts
+      if: steps.prep-artifacts.outputs.args != ''
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_URL: ${{ inputs.keeper-url }}
+        AK_TOKEN_IN: ${{ inputs.keeper-token }}
+        AK_ARGS: ${{ steps.prep-artifacts.outputs.args }}
+        AK_FORMAT_IN: json
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });
+
+    # set the final status even when attaching the artifacts failed: a build left `running` misleads
+    - name: 🧮 ak builds update arguments
+      id: prep-update
+      if: always() && steps.id.outputs.build-id != ''
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        BUILD_ID: ${{ steps.id.outputs.build-id }}
+        STATUS: ${{ steps.decide.outputs.status }}
+      with:
+        script: |
+          const { prepareUpdate } = await import(`${process.env.LIB}/record.ts`);
+          await prepareUpdate({ core, exec, github, context });
+
+    - name: 🏁 ak builds update (the run's status)
+      id: update
+      if: always() && steps.prep-update.outputs.args != ''
+      continue-on-error: ${{ inputs.fail-on-error != 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_URL: ${{ inputs.keeper-url }}
+        AK_TOKEN_IN: ${{ inputs.keeper-token }}
+        AK_ARGS: ${{ steps.prep-update.outputs.args }}
+        AK_FORMAT_IN: json
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });
+
+    # Every run publishes what it did, on every outcome (a skip or an invalid input summarized itself in 🧭 decide).
+    - name: 📋 build record summary
+      if: always()
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        RECORD: ${{ steps.decide.outputs.record }}
+        KEEPER_URL: ${{ inputs.keeper-url }}
+        STATUS: ${{ steps.decide.outputs.status }}
+        REASON: ${{ steps.decide.outputs.reason }}
+        BUILD_NAME: ${{ steps.collect.outputs.build-name }}
+        BUILD_NUMBER: ${{ steps.collect.outputs.build-number }}
+        BUILD_ID: ${{ steps.id.outputs.build-id }}
+        CREATE_OUTCOME: ${{ steps.create.outcome }}
+        ARTIFACTS_OUTCOME: ${{ steps.artifacts.outcome }}
+        ARTIFACTS: ${{ steps.collect.outputs.artifacts }}
+        UPDATE_OUTCOME: ${{ steps.update.outcome }}
+        JOBS: ${{ steps.collect.outputs.jobs }}
+        JOBS_TRUNCATED: ${{ steps.collect.outputs.jobs-truncated }}
+        METADATA_BYTES: ${{ steps.collect.outputs.metadata-bytes }}
+      with:
+        script: |
+          const { summary } = await import(`${process.env.LIB}/record.ts`);
+          await summary({ core, exec, github, context });

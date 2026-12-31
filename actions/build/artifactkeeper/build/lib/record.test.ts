@@ -156,7 +156,7 @@ test("needs-json → status: failure wins, then cancelled; skipped never fails a
 
 const RUN = {
   run_url: "https://github.com/org/app/actions/runs/52752025742/attempts/2", run_id: 52752025742, run_attempt: 2, run_number: 1234,
-  workflow_ref: "org/app/.github/workflows/ci.yaml@refs/heads/main", job_workflow_ref: "org/platform/.github/workflows/artifactkeeper-build-record.yaml@refs/heads/main",
+  workflow_ref: "org/app/.github/workflows/ci.yaml@refs/heads/main", job_workflow_ref: "org/app/.github/workflows/ci.yaml@refs/heads/main",
   event: "push", ref: "refs/heads/main", sha: "b".repeat(40), actor: "dev",
 };
 
@@ -257,6 +257,20 @@ test("skip paths: no keeper-url, a fork pull request; a bad URL is an error; ski
   await withEnv({ KEEPER_URL: "https://keeper.example.com", EVENT_NAME: "push", REPOSITORY: "org/app", HEAD_REPO: "", NEEDS_JSON: "{}" }, () => decide({ core: bad.core } as never));
   assert.equal(bad.failed.length, 1);
   assert.match(bad.md.join(""), /❌ \*\*not recorded\*\*/);
+});
+
+test("a keeper-url without a token is an error, never a fetch: the caller's job supplies the token", async () => {
+  const base = { keeperUrl: "https://keeper.example.com", eventName: "push", repository: "org/app" };
+  assert.throws(() => skipReason({ ...base, tokenSet: false }), /keeper-token is empty: the caller's job/);
+  assert.equal(skipReason({ ...base, tokenSet: true }), "");
+  assert.equal(skipReason({ ...base, keeperUrl: "", tokenSet: false }).length > 0, true, "no url → a skip, not an error");
+  assert.match(skipReason({ ...base, eventName: "pull_request", headRepo: "fork/app", tokenSet: false }), /fork/, "a fork skips before the token check");
+
+  const none = fakeCore();
+  await withEnv({ KEEPER_URL: "https://keeper.example.com", KEEPER_TOKEN_SET: "false", EVENT_NAME: "push", REPOSITORY: "org/app", HEAD_REPO: "", NEEDS_JSON: "{}" }, () => decide({ core: none.core } as never));
+  assert.equal(none.failed.length, 1);
+  assert.equal(none.out.record, undefined, "nothing downstream runs");
+  assert.match(none.md.join(""), /keeper-token is empty/);
 });
 
 test("summary: status, build, steps, jobs; a failed create or update is called out", () => {

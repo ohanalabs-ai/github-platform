@@ -1,5 +1,5 @@
 // 🧾 Build records in Artifact Keeper: the logic behind the build/create, build/artifacts-add and build/update actions
-// and the artifactkeeper-build-record.yaml reusable. Pure functions first (tested by record.test.ts), then the
+// and the record-run action. Pure functions first (tested by record.test.ts), then the
 // github-script entry points. No npm dependency; Node 24 strips the type annotations.
 //
 // `ak` itself is installed and run by the capability (../../install.ts, ../../run.ts): these functions only build the
@@ -325,15 +325,19 @@ export function statusFromNeeds(raw: string): StatusVerdict {
   return { status: "success", reason: `${all.filter((r) => r === "success").length} succeeded, ${all.filter((r) => r === "skipped").length} skipped`, results };
 }
 
-export interface SkipFacts { keeperUrl: string; eventName: string; headRepo?: string; repository: string }
+export interface SkipFacts { keeperUrl: string; eventName: string; headRepo?: string; repository: string; tokenSet?: boolean }
 
-/** Why the record is skipped ("" → record it). An invalid keeper-url is an error, not a skip. */
+/**
+ * Why the record is skipped ("" → record it). An invalid keeper-url, or a keeper-url without a token, is an error, not
+ * a skip: the caller's job fetches the token (e.g. from Vault) before this action — this action never fetches one.
+ */
 export function skipReason(f: SkipFacts): string {
   if (!String(f.keeperUrl ?? "").trim()) return "keeper-url is empty: nothing is recorded";
   httpsUrl(f.keeperUrl, "keeper-url");
   if ((f.eventName === "pull_request" || f.eventName === "pull_request_target") && (f.headRepo || "") !== f.repository) {
-    return "a pull request from a fork: it gets no OIDC token for Keeper, and its code is untrusted";
+    return "a pull request from a fork: its code is untrusted and it gets no secrets";
   }
+  if (f.tokenSet === false) throw new Error("keeper-token is empty: the caller's job must fetch a Keeper token (e.g. from Vault) and pass it");
   return "";
 }
 
@@ -473,7 +477,7 @@ const ICON: Record<string, string> = { success: "✅", failure: "❌", failed: "
 
 export interface SummaryFacts {
   skip?: string; error?: string; keeperUrl?: string; status?: string; reason?: string; name?: string; number?: string;
-  buildId?: string; loginOutcome?: string; createOutcome?: string; artifactsOutcome?: string; updateOutcome?: string; artifacts?: number;
+  buildId?: string; createOutcome?: string; artifactsOutcome?: string; updateOutcome?: string; artifacts?: number;
   jobs?: JobRecord[]; jobsTruncated?: boolean; metadataBytes?: number;
 }
 
@@ -500,7 +504,7 @@ export function summaryMarkdown(f: SummaryFacts): string {
   L.push(`| Keeper | \`${md(host, 120)}\` |`);
   L.push(`| Build | \`${md(f.name)}\` #${md(f.number, 12)} |`);
   L.push(`| Build id | ${f.buildId ? `\`${md(f.buildId, 40)}\`` : "—"} |`);
-  L.push(`| Steps | login ${md(f.loginOutcome || "—", 12)} · create ${md(f.createOutcome || "—", 12)} · artifacts ${md(f.artifactsOutcome || "—", 12)} · update ${md(f.updateOutcome || "—", 12)} |`);
+  L.push(`| Steps | create ${md(f.createOutcome || "—", 12)} · artifacts ${md(f.artifactsOutcome || "—", 12)} · update ${md(f.updateOutcome || "—", 12)} |`);
   L.push(`| Artifacts | ${f.artifacts ?? 0} |`);
   L.push(`| Metadata | ${f.metadataBytes ?? 0} bytes, \`${SCHEMA}\`${f.jobsTruncated ? " (jobs truncated to fit the cap)" : ""} |`);
   L.push("");
@@ -576,11 +580,11 @@ export async function prepareUpdate({ core }: Script): Promise<void> {
   }
 }
 
-/** The reusable's 🧭 decide step: skip or record, and the status from the caller's needs. */
+/** record-run's 🧭 decide step: skip or record, and the status from the caller's needs. */
 export async function decide({ core }: Script): Promise<void> {
   let reason: string;
   try {
-    reason = skipReason({ keeperUrl: env("KEEPER_URL"), eventName: env("EVENT_NAME"), headRepo: env("HEAD_REPO"), repository: env("REPOSITORY") });
+    reason = skipReason({ keeperUrl: env("KEEPER_URL"), eventName: env("EVENT_NAME"), headRepo: env("HEAD_REPO"), repository: env("REPOSITORY"), tokenSet: env("KEEPER_TOKEN_SET") !== "false" });
   } catch (e) {
     await writeSummary(core, summaryMarkdown({ error: (e as Error).message }));
     return core.setFailed((e as Error).message);
@@ -604,7 +608,7 @@ export async function decide({ core }: Script): Promise<void> {
   }
 }
 
-/** The reusable's 🧾 collect step: the run's jobs (Actions API), the metadata, the create inputs, the image artifact. */
+/** record-run's 🧾 collect step: the run's jobs (Actions API), the metadata, the create inputs, the image artifact. */
 export async function collect({ core, github, context }: Script): Promise<void> {
   try {
     const runId = Number(env("GITHUB_RUN_ID"));
@@ -652,7 +656,7 @@ export async function collect({ core, github, context }: Script): Promise<void> 
   }
 }
 
-/** The reusable's 📋 summary step (if: always()). A skip or a validation error already summarized itself. */
+/** record-run's 📋 summary step (if: always()). A skip or a validation error already summarized itself. */
 export async function summary({ core }: Script): Promise<void> {
   if (env("RECORD") !== "true") return;
   let jobs: JobRecord[] = [];
@@ -669,7 +673,7 @@ export async function summary({ core }: Script): Promise<void> {
   }
   await writeSummary(core, summaryMarkdown({
     keeperUrl: env("KEEPER_URL"), status: env("STATUS"), reason: env("REASON"), name: env("BUILD_NAME"), number: env("BUILD_NUMBER"),
-    buildId: env("BUILD_ID"), loginOutcome: env("LOGIN_OUTCOME"), createOutcome: env("CREATE_OUTCOME"), artifactsOutcome: env("ARTIFACTS_OUTCOME"), updateOutcome: env("UPDATE_OUTCOME"),
+    buildId: env("BUILD_ID"), createOutcome: env("CREATE_OUTCOME"), artifactsOutcome: env("ARTIFACTS_OUTCOME"), updateOutcome: env("UPDATE_OUTCOME"),
     artifacts: env("ARTIFACTS_OUTCOME") === "success" ? artifacts : 0, jobs, jobsTruncated: env("JOBS_TRUNCATED") === "true",
     metadataBytes: Number(env("METADATA_BYTES") || "0"),
   }));

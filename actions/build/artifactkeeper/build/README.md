@@ -10,7 +10,7 @@ counts.
 | [`create`](create/) | `ak builds create <name> --number … --metadata …` → output `build-id` |
 | [`artifacts-add`](artifacts-add/) | `ak builds add-artifacts <id> --artifact name:path:sha256:size_bytes[:module]` (repeatable) |
 | [`update`](update/) | `ak builds update <id> --status … --finished-at …` |
-| [`artifactkeeper-build-record.yaml`](../../../../.github/workflows/artifactkeeper-build-record.yaml) | a reusable workflow: the three actions as ONE downstream job that records the whole caller run |
+| [`record-run`](record-run/) | the three steps as ONE action, in the caller's last job: status from `toJSON(needs)`, the run's jobs, metadata, create → add-artifacts → update |
 | [`lib/record.ts`](lib/record.ts) | validation, the `ak` argument arrays, the status mapping, the metadata, the summary (tests: `lib/record.test.ts`) |
 
 The actions install and run `ak` through the capability [`actions/build/artifactkeeper`](../) (its `install.ts`,
@@ -19,7 +19,11 @@ sha256-pinned, and `run.ts`). They do not reimplement either. The token reaches 
 environment, and never puts it on argv. Arguments are a JSON array handed to `exec`, never a shell string. Every flag is
 passed as `--flag=value`, so a value starting with `-` stays a value, and the positional build name comes after `--`.
 
-## The reusable workflow: record the whole run
+## `record-run`: record the whole run, from the caller's last job
+
+The action takes a **URL and a token** and nothing else that reaches a network. It never joins a tailnet, never logs in,
+never reads Vault and defines no `concurrency` (the [contribution rules](../../../../CONTRIBUTING.md)). The caller's job
+does those first, in the **same job**, because a network join and a masked token do not cross jobs:
 
 ```yaml
 jobs:
@@ -30,32 +34,46 @@ jobs:
   build-record:
     needs: [docker, scan, scan-attest]          # EVERY job of the run
     if: ${{ always() }}                          # runs after failures and cancellations too
-    uses: ohanalabs-ai/github-platform/.github/workflows/artifactkeeper-build-record.yaml@main
+    runs-on: ubuntu-latest
     permissions: { id-token: write, actions: read, contents: read }
-    with:
-      keeper-url: https://keeper.example.com
-      needs-json: ${{ toJSON(needs) }}
-      image-ref: ${{ needs.docker.outputs.image_ref }}
-      image-digest: ${{ needs.docker.outputs.image_digest }}
-      image-keeper-path: docker-local/my-org/my-app   # optional: also attach the image as an artifact
-      # a Keeper on a private network (optional; identifiers, not secrets):
-      tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
-      tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
+    steps:
+      # 1. the network — the CALLER's choice (here: a tailnet, Tailscale OIDC federated identity, no secret)
+      - uses: ohanalabs-ai/github-platform/actions/network/tailscale/join@main
+        with:
+          oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
+          audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
+      # 2. the token — the CALLER's store (here: Vault, GitHub OIDC → JWT login → KV v2 → masked env AK_TOKEN)
+      - uses: ohanalabs-ai/github-platform/actions/secrets/vault/fetch-secrets@main
+        with:
+          url: ${{ vars.VAULT_ADDR }}
+          role: <a role bound to this repository and ref>
+          audience: https://github.com/<owner>
+          secrets: |
+            <kv-mount>/data/<path-to-the-keeper-token> api_token | AK_TOKEN ;
+      # 3. the record — URL + token only
+      - uses: ohanalabs-ai/github-platform/actions/build/artifactkeeper/build/record-run@main
+        with:
+          keeper-url: https://keeper.example.com
+          keeper-token: ${{ env.AK_TOKEN }}
+          needs-json: ${{ toJSON(needs) }}
+          image-ref: ${{ needs.docker.outputs.image_ref }}
+          image-digest: ${{ needs.docker.outputs.image_digest }}
+          image-keeper-path: docker-local/my-org/my-app   # optional: also attach the image as an artifact
 ```
 
-Jobs:
+Steps 1 and 2 are examples: a runner already inside the network drops step 1, and any store that yields a Keeper API
+token (with `write:artifacts`) replaces step 2. A client org may wrap 1 + 2 in its own reusable or composite
+("platform access") so every one of its private workflows reaches its services the same way.
 
-1. **🧾 build record plan** (`permissions: {}`) writes the run summary first: the Keeper host, the build number, the
-   event, the image.
-2. **🧾 build record** (`id-token: write`, `actions: read`, `contents: read`):
-   - 🧭 decides whether to record (see [Skips](#skips)) and computes the status from `needs-json`;
-   - 🌐 joins the tailnet when `tailscale-oauth-client-id` is set (Tailscale OIDC federated identity, no secret);
-   - 🔑 exchanges the job's GitHub OIDC token for a short-lived Keeper token (`artifact-keeper/login-action`);
-   - 🧾 lists the run's jobs through the Actions API (`listJobsForWorkflowRunAttempt`) and builds the metadata;
-   - creates the build, attaches the image artifact, and sets the final status, even when attaching failed;
-   - 📋 summarizes on every outcome.
+What `record-run` does:
 
-By default (`fail-on-error: false`) a record that fails is reported in its job and does not change the run's result.
+- 🧭 decides whether to record (see [Skips](#skips)) and computes the status from `needs-json`;
+- 🧾 lists the run's jobs through the Actions API (`listJobsForWorkflowRunAttempt`, needs `actions: read`) and builds
+  the metadata;
+- creates the build, attaches the image artifact, and sets the final status, even when attaching failed;
+- 📋 summarizes on every outcome.
+
+By default (`fail-on-error: false`) a record that fails is reported in the summary and does not change the job's result.
 
 ### Why a downstream job, and not a `post:` hook
 
@@ -66,13 +84,6 @@ job's `result`) and reads the per-job details (names, conclusions, links, times)
 
 Composite actions cannot have a `post:` step at all: `runs.post` exists only for JavaScript (`node`) and Docker
 actions. These three actions are composite (they compose `actions/github-script` steps), so they have none.
-
-### Why a separate reusable
-
-Listing the run's jobs needs `actions: read`. A job inside a reusable workflow may only ask for permissions its caller
-granted, and GitHub checks that when the run starts, **even for a job whose `if` is false**. Callers that grant no
-`actions` permission would fail at startup if this job lived inside a build reusable. As a separate reusable, only the
-callers that opt in grant `actions: read`, to this job alone.
 
 ### Status
 
@@ -102,7 +113,7 @@ The default build name is `<owner>/<repo>/<workflow name>`, because `run_number`
   "run_url": "https://github.com/<owner>/<repo>/actions/runs/<run_id>/attempts/<attempt>",
   "run_id": 52752025742, "run_attempt": 1, "run_number": 1234,
   "workflow_ref": "<owner>/<repo>/.github/workflows/ci.yaml@refs/heads/main",
-  "job_workflow_ref": "<owner>/<platform>/.github/workflows/artifactkeeper-build-record.yaml@<sha>",
+  "job_workflow_ref": "<owner>/<repo>/.github/workflows/ci.yaml@refs/heads/main",
   "event": "push", "ref": "refs/heads/main", "sha": "<commit>", "actor": "<login>",
   "jobs": [{ "name": "docker / 🏗️ build", "conclusion": "success", "url": "https://github.com/…/job/…",
              "started_at": "2026-01-15T12:00:00Z", "completed_at": "2026-01-15T12:04:00Z" }],
@@ -124,45 +135,43 @@ refused. Free text (names, branch, commit message) loses control and bidi charac
 
 ### Skips
 
-The record job skips, and its summary says why, when:
+The action skips, and its summary says why, when:
 
 - `keeper-url` is empty;
-- the event is a `pull_request` (or `pull_request_target`) from a fork: it gets no OIDC token for Keeper, and its code
-  is untrusted.
+- the event is a `pull_request` (or `pull_request_target`) from a fork: its code is untrusted and it gets no secrets.
 
-A `keeper-url` that is not https, or carries credentials, is an error, not a skip.
+A `keeper-url` that is not https, or carries credentials, is an error, not a skip. So is a `keeper-url` with an empty
+`keeper-token`: the caller's job must fetch the token; this action never does.
 
 ### Auth
 
-[`artifact-keeper/login-action`](https://github.com/artifact-keeper/login-action), pinned at v1.0.1
-(`45efcad6458b96d5f3f6660e787b2503686bbea9`). Inputs: `url` (required), `audience` (optional, defaults to `url`; the
-reusable's `keeper-audience`). Outputs: `token` (short-lived, masked by the action) and `username` (the Keeper service
-account). It posts the job's GitHub OIDC token to `<url>/api/v1/auth/ci/token`. On the Keeper side an admin creates a
-GitHub CI OIDC provider and a mapping that admits the job (repository, branch, workflow) to a service account whose
-token has the `write:artifacts` scope. Keeper lets any principal with that scope create a build
-(`POST /api/v1/builds`); only the build's creator or an admin may update it (`PUT /api/v1/builds/{id}`) or attach to it
-(`POST /api/v1/builds/{id}/artifacts`). The three steps run in one job with one token, so the creator is the same.
+Any Keeper API token with the `write:artifacts` scope, passed as `keeper-token`. It reaches `ak` only as `AK_TOKEN`
+(with `AK_INSTANCE` = `keeper-url`): `ak` takes it without a login or a configured instance. Keeper lets any principal
+with that scope create a build (`POST /api/v1/builds`); only the build's creator or an admin may update it
+(`PUT /api/v1/builds/{id}`) or attach to it (`POST /api/v1/builds/{id}/artifacts`). The three calls run in one step
+sequence with one token, so the creator is the same. Typical tokens: a service-account API token kept in the caller's
+secret store, or the short-lived result of Keeper's own CI OIDC exchange (`POST /api/v1/auth/ci/token`) done by the
+caller.
 
 ### Inputs
 
 | input | default | |
 |---|---|---|
 | `keeper-url` | — | the Keeper instance (https); empty → skip |
-| `keeper-audience` | `keeper-url` | the OIDC `aud` the Keeper provider expects |
+| `keeper-token` | — | required when `keeper-url` is set; fetched by the caller |
 | `needs-json` | required | `${{ toJSON(needs) }}` |
 | `build-name` | `<owner>/<repo>/<workflow>` | |
 | `image-ref`, `image-digest` | — | `metadata.image` |
 | `image-keeper-path`, `image-size-bytes`, `image-artifact-name` | —, `0`, the repository's last segment | attach `name:<path>:<digest hex>:<size>:image` |
 | `sbom-format`, `sbom-sha256`, `sbom-artifact-name` | — | `metadata.sbom` |
 | `attestations-json`, `scan-json` | — | `metadata.attestations`, `metadata.scan` |
-| `tailscale-oauth-client-id`, `tailscale-audience`, `tailscale-tags` | —, —, `tag:ci` | join a tailnet first |
 | `ak-version` | `1.12.0` | must be pinned in `../install.ts` |
-| `fail-on-error` | `false` | `true` → a failed record fails the run |
-| `runs-on` | `ubuntu-latest` | |
+| `fail-on-error` | `false` | `true` → a failed record fails the step |
 
 Outputs: `recorded`, `build-id`, `status`.
 
 ## Not verified
 
-These actions and the reusable are tested offline (`node --test lib/record.test.ts`, with the real `run.ts` against a
-fake `ak`). They have not yet recorded a build against a live Keeper instance.
+These actions are tested offline (`node --test lib/record.test.ts`, with the real `run.ts` against a fake `ak`; the
+generated argv was parsed by the real `ak` v1.12.0 binary in a container with no network). They have not yet recorded a
+build against a live Keeper instance.

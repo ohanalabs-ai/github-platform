@@ -224,27 +224,34 @@ What the config document cannot do (Keeper v1.13.2): delete, rename, or manage g
 tokens, CI-OIDC mappings or scan settings. Renames and deletes belong to `ops` (`rename` / `delete`: preview → gated
 run → a PR that records it), a later change.
 
-## Build records: `artifactkeeper-build-record.yaml` (a separate reusable)
+## Build records: the `record-run` action, in the caller's last job
 
-Not part of the repositories-as-code graph above: a reusable a build workflow adds as its **last** job to record the
-whole run as one Keeper build (status success / failed / cancelled, every job with its conclusion and link, and
-optionally the image, SBOM, attestations and scan counts in `build-record.v1` metadata). Secretless: GitHub OIDC →
-`artifact-keeper/login-action` → a short-lived token with `write:artifacts`; optional tailnet join. Built from the
-actions [`actions/build/artifactkeeper/build/{create,artifacts-add,update}`](../../actions/build/artifactkeeper/build/README.md)
+Not part of the repositories-as-code graph above: a composite action a build workflow runs in its **last** job to
+record the whole run as one Keeper build (status success / failed / cancelled, every job with its conclusion and link,
+and optionally the image, SBOM, attestations and scan counts in `build-record.v1` metadata). Like every product here it
+takes `keeper-url` + `keeper-token` only: the caller's job reaches the network and fetches the token first, in the same
+job, exactly as in [the client workflow above](#2-a-keeper-on-a-private-network-a-client-workflow). Built from
+[`actions/build/artifactkeeper/build/{create,artifacts-add,update}`](../../actions/build/artifactkeeper/build/README.md)
 on the same capability.
 
 ```yaml
 build-record:
   needs: [docker, scan, scan-attest]
   if: ${{ always() }}
-  uses: ohanalabs-ai/github-platform/.github/workflows/artifactkeeper-build-record.yaml@main
+  runs-on: ubuntu-latest
   permissions: { id-token: write, actions: read, contents: read }
-  with: { keeper-url: https://keeper.example.com, needs-json: "${{ toJSON(needs) }}" }
+  steps:
+    - uses: ohanalabs-ai/github-platform/actions/network/tailscale/join@main      # the caller's network
+      with: { oauth-client-id: "${{ vars.TS_FEDERATED_CLIENT_ID }}", audience: "${{ vars.TS_FEDERATED_AUDIENCE }}" }
+    - uses: ohanalabs-ai/github-platform/actions/secrets/vault/fetch-secrets@main  # the caller's token → env AK_TOKEN
+      with: { url: "${{ vars.VAULT_ADDR }}", role: <role>, audience: "https://github.com/<owner>", secrets: "<kv path> api_token | AK_TOKEN ;" }
+    - uses: ohanalabs-ai/github-platform/actions/build/artifactkeeper/build/record-run@main
+      with: { keeper-url: https://keeper.example.com, keeper-token: "${{ env.AK_TOKEN }}", needs-json: "${{ toJSON(needs) }}" }
 ```
 
-It is a separate reusable, not a job of a build reusable, because listing the run's jobs needs `actions: read`, and a
-nested job may only ask for what its caller granted, checked at run start even when its `if` is false. Details,
-inputs, the status mapping and the limits: [the README](../../actions/build/artifactkeeper/build/README.md).
+A job of the caller's own workflow, not a reusable: it needs `actions: read` (only this job asks for it), and the
+network join and the token must live in the job that calls Keeper. Details, inputs, the status mapping and the limits:
+[the README](../../actions/build/artifactkeeper/build/README.md).
 
 ## Self-test
 
