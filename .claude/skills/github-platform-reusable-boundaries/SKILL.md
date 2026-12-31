@@ -46,8 +46,9 @@ steps:
 ## Before you open a PR here: self-check
 
 ```bash
-# every hit in a file you touched is a violation, unless it is under actions/network/ or actions/secrets/ themselves
-git diff origin/main...HEAD -- .github/workflows actions products \
+# code only (workflows, action.yaml, TypeScript); README examples of the CLIENT job are allowed.
+# Every hit is a violation, unless the file is under actions/network/ or actions/secrets/ themselves.
+git diff origin/main...HEAD -- '.github/workflows/*.yaml' '.github/workflows/*.yml' '*action.yaml' '*.ts' \
   | grep -nE '^\+.*(concurrency:|tailscale/(join|connect)|tailscale/github-action|secrets/vault/|vault-action|login-action|/auth/ci/token)'
 ```
 
