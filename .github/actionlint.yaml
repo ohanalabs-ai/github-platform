@@ -87,3 +87,7 @@ paths:
   .github/workflows/oci-build-cicd.yaml:
     ignore:
       - 'property "(job_)?workflow_sha" is not defined in object type'
+  # artifactkeeper-build-record.yaml checks out actions/build/artifactkeeper (+ network/tailscale/join) the same way.
+  .github/workflows/artifactkeeper-build-record.yaml:
+    ignore:
+      - 'property "(job_)?workflow_sha" is not defined in object type'

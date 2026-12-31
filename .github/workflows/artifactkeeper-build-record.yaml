@@ -1,0 +1,319 @@
+# 🧾 artifactkeeper-build-record — record the WHOLE caller run as ONE build in Artifact Keeper, failures included:
+# its status (success / failed / cancelled), every job with its conclusion and URL, and optionally the image, SBOM,
+# attestations and scan counts. README: actions/build/artifactkeeper/build/README.md.
+#
+# Why a downstream job (and not an action `post:` hook): a `post:` hook runs at the end of ONE job and sees only that
+# job. The run's outcome is known only when every job has finished, so the record is a job the caller places LAST, with
+# `needs: [<every job>]` and `if: ${{ always() }}` (it then runs after failures and cancellations too), and hands over
+# `toJSON(needs)`. Composite actions have no `post:` at all (only JavaScript and Docker actions do).
+#
+# Why a separate reusable (not a job inside docker-multiarch-cicd.yaml or any other reusable): listing the run's jobs
+# needs `actions: read`. A job inside a reusable may only ask for permissions its CALLER granted, and GitHub checks that
+# when the run starts, even for a job whose `if` is false. Most callers grant no `actions` permission, so such a job
+# would make every one of them fail at startup. As its own reusable, only the callers that opt in grant it.
+#
+#   build-record:
+#     needs: [docker, scan, scan-attest]
+#     if: ${{ always() }}
+#     uses: ohanalabs-ai/github-platform/.github/workflows/artifactkeeper-build-record.yaml@main
+#     permissions: { id-token: write, actions: read, contents: read }
+#     with:
+#       keeper-url: https://keeper.example.com
+#       needs-json: ${{ toJSON(needs) }}
+#       image-ref: ${{ needs.docker.outputs.image_ref }}
+#       image-digest: ${{ needs.docker.outputs.image_digest }}
+#
+# Auth: secretless. The job's GitHub OIDC token is exchanged for a short-lived Keeper token by
+# artifact-keeper/login-action (the Keeper side maps the job's claims to a service account with write:artifacts).
+# A Keeper on a private network: tailscale-oauth-client-id + tailscale-audience join the tailnet first, the way
+# docker-image-attest.yaml does (Tailscale OIDC federated identity, no secret).
+# Skips (and says so in the run summary): an empty keeper-url, a pull request from a fork.
+# Logic: actions/build/artifactkeeper/build/lib/record.ts (github-script, no npm); `ak` through actions/build/artifactkeeper.
+name: 🧾 artifactkeeper-build-record
+run-name: "🧾 artifactkeeper build record — ${{ github.event_name }} ${{ github.ref_name }}"
+
+on:
+  workflow_call:
+    inputs:
+      keeper-url:
+        description: "The Keeper instance (https). Empty → nothing is recorded (the summary says so)"
+        type: string
+        default: ""
+      keeper-audience:
+        description: "The `aud` of the GitHub OIDC token, as the Keeper CI OIDC provider expects. Empty → keeper-url"
+        type: string
+        default: ""
+      needs-json:
+        description: "toJSON(needs) of the caller's record job (pass it inside an expression): the overall status comes from its results"
+        type: string
+        required: true
+      build-name:
+        description: "The Keeper build name. Empty → <owner>/<repo>/<workflow name>"
+        type: string
+        default: ""
+      image-ref:
+        description: "Optional: the built image (repo@sha256:…), recorded in metadata.image"
+        type: string
+        default: ""
+      image-digest:
+        description: "Optional: the image digest (sha256:<hex> or <hex>)"
+        type: string
+        default: ""
+      image-keeper-path:
+        description: "Optional: the image's path in Keeper (no ':'). With image-digest, attaches the artifact name:<path>:<hex>:<size>:image"
+        type: string
+        default: ""
+      image-size-bytes:
+        description: "The image size in bytes for that artifact. Empty → 0 (unknown)"
+        type: string
+        default: ""
+      image-artifact-name:
+        description: "The artifact name. Empty → the image repository's last segment"
+        type: string
+        default: ""
+      sbom-format:
+        description: "Optional metadata.sbom.format, e.g. spdx-json"
+        type: string
+        default: ""
+      sbom-sha256:
+        description: "Optional metadata.sbom.sha256: 64 hex characters, no sha256: prefix"
+        type: string
+        default: ""
+      sbom-artifact-name:
+        description: "Optional metadata.sbom.artifact_name: the workflow artifact holding the SBOM"
+        type: string
+        default: ""
+      attestations-json:
+        description: 'Optional JSON array (≤ 16 KiB, ≤ 20): [{"kind","id","url","rekor_log_index"}]; other keys dropped'
+        type: string
+        default: ""
+      scan-json:
+        description: 'Optional JSON object (≤ 8 KiB): {"scanner":"trivy","counts":{"critical":0,"high":2}}'
+        type: string
+        default: ""
+      tailscale-oauth-client-id:
+        description: "Optional: the Tailscale OIDC federated identity client id (an identifier, not a secret). Set → join the tailnet first"
+        type: string
+        default: ""
+      tailscale-audience:
+        description: "Its audience (an identifier, not a secret)"
+        type: string
+        default: ""
+      tailscale-tags:
+        description: "Node tags (granted by the federated identity)"
+        type: string
+        default: tag:ci
+      ak-version:
+        description: "The ak CLI release (pinned in actions/build/artifactkeeper/install.ts)"
+        type: string
+        default: "1.12.0"
+      fail-on-error:
+        description: "true → a failed record fails the caller's run. Default: the record job reports the failure and the run's result stands"
+        type: boolean
+        default: false
+      runs-on:
+        description: "Runner label"
+        type: string
+        default: ubuntu-latest
+    outputs:
+      recorded:
+        description: '"true" when the build was created and its status set'
+        value: ${{ jobs.record.outputs.recorded }}
+      build-id:
+        description: "The Keeper build id (empty when skipped or failed)"
+        value: ${{ jobs.record.outputs.build-id }}
+      status:
+        description: "The status computed from needs-json: success | failed | cancelled (empty when skipped)"
+        value: ${{ jobs.record.outputs.status }}
+
+permissions: {}
+
+jobs:
+  # The run summary is written first, by a job that needs no permission at all; the record job appends its result.
+  plan:
+    name: 🧾 build record plan
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: 🧾 Summarize what will be recorded
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          KEEPER_URL: ${{ inputs.keeper-url }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          IMAGE_REF: ${{ inputs.image-ref }}
+          IMAGE_KEEPER_PATH: ${{ inputs.image-keeper-path }}
+          TAILSCALE: ${{ inputs.tailscale-oauth-client-id != '' }}
+        with:
+          script: |
+            const code = (s) => '`' + String(s).replace(/[`\r\n|<>]/g, ' ').slice(0, 200) + '`';
+            let host = '';
+            try { host = process.env.KEEPER_URL ? new URL(process.env.KEEPER_URL).host : ''; } catch { host = '(not a URL)'; }
+            await core.summary.addRaw([
+              '## 🧾 Artifact Keeper build record (plan)',
+              '',
+              '| | |',
+              '|---|---|',
+              `| Keeper | ${host ? code(host) : '— empty: nothing will be recorded'} |`,
+              `| Build number | ${code(process.env.RUN_NUMBER)} (github.run_number; run_id and run_attempt ${code(process.env.RUN_ATTEMPT)} go into the metadata) |`,
+              `| Event | ${code(process.env.EVENT_NAME)} (a pull request from a fork is not recorded) |`,
+              `| Image | ${process.env.IMAGE_REF ? code(process.env.IMAGE_REF) : '—'}${process.env.IMAGE_KEEPER_PATH ? ' · attached as an artifact' : ''} |`,
+              `| Network | ${process.env.TAILSCALE === 'true' ? 'joins the tailnet (Tailscale OIDC federated identity)' : 'direct'} |`,
+              '',
+              'The next job, **🧾 build record**, computes the run\'s status from `needs-json`, lists the run\'s jobs (Actions API), logs in to Keeper with the job\'s OIDC token and records the build.',
+              '',
+            ].join('\n'), true).write();
+
+  record:
+    name: 🧾 build record
+    needs: plan
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    continue-on-error: ${{ !inputs.fail-on-error }}
+    permissions:
+      id-token: write # the Keeper login (and the optional tailnet join) exchange the job's OIDC token
+      actions: read # the run's jobs and their conclusions
+      contents: read
+    outputs:
+      recorded: ${{ steps.update.outcome == 'success' && 'true' || 'false' }}
+      build-id: ${{ steps.create.outputs.build-id }}
+      status: ${{ steps.decide.outputs.status }}
+    steps:
+      - name: 📥 build-record helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .ak-build-record
+          sparse-checkout: |
+            actions/build/artifactkeeper
+            actions/network/tailscale/join
+          persist-credentials: false
+
+      - name: 🧭 record or skip, and the run's status
+        id: decide
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          LIB: ${{ github.workspace }}/.ak-build-record/actions/build/artifactkeeper/build/lib
+          KEEPER_URL: ${{ inputs.keeper-url }}
+          NEEDS_JSON: ${{ inputs.needs-json }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        with:
+          script: |
+            const { decide } = await import(`${process.env.LIB}/record.ts`);
+            await decide({ core, exec, github, context });
+
+      - name: 🌐 join the tailnet (secretless — Tailscale OIDC federated identity)
+        if: steps.decide.outputs.record == 'true' && inputs.tailscale-oauth-client-id != ''
+        uses: ./.ak-build-record/actions/network/tailscale/join
+        with:
+          oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
+          audience: ${{ inputs.tailscale-audience }}
+          tags: ${{ inputs.tailscale-tags }}
+
+      - name: 🔑 Keeper login (GitHub OIDC → short-lived Keeper token)
+        id: login
+        if: steps.decide.outputs.record == 'true'
+        uses: artifact-keeper/login-action@45efcad6458b96d5f3f6660e787b2503686bbea9 # v1.0.1
+        with:
+          url: ${{ inputs.keeper-url }}
+          audience: ${{ inputs.keeper-audience }}
+
+      - name: 🧾 the run's jobs → build-record.v1 metadata
+        id: collect
+        if: steps.decide.outputs.record == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          LIB: ${{ github.workspace }}/.ak-build-record/actions/build/artifactkeeper/build/lib
+          JOB_WORKFLOW_REF: ${{ format('{0}@{1}', 'ohanalabs-ai/github-platform/.github/workflows/artifactkeeper-build-record.yaml', job.workflow_sha || github.job_workflow_sha) }}
+          BUILD_NAME: ${{ inputs.build-name }}
+          IMAGE_REF: ${{ inputs.image-ref }}
+          IMAGE_DIGEST: ${{ inputs.image-digest }}
+          IMAGE_KEEPER_PATH: ${{ inputs.image-keeper-path }}
+          IMAGE_SIZE: ${{ inputs.image-size-bytes }}
+          IMAGE_ARTIFACT_NAME: ${{ inputs.image-artifact-name }}
+          SBOM_FORMAT: ${{ inputs.sbom-format }}
+          SBOM_SHA256: ${{ inputs.sbom-sha256 }}
+          SBOM_ARTIFACT_NAME: ${{ inputs.sbom-artifact-name }}
+          ATTESTATIONS_JSON: ${{ inputs.attestations-json }}
+          SCAN_JSON: ${{ inputs.scan-json }}
+        with:
+          script: |
+            const { collect } = await import(`${process.env.LIB}/record.ts`);
+            await collect({ core, exec, github, context });
+
+      - name: 🧾 ak builds create
+        id: create
+        if: steps.decide.outputs.record == 'true'
+        uses: ./.ak-build-record/actions/build/artifactkeeper/build/create
+        with:
+          url: ${{ inputs.keeper-url }}
+          token: ${{ steps.login.outputs.token }}
+          name: ${{ steps.collect.outputs.build-name }}
+          number: ${{ steps.collect.outputs.build-number }}
+          agent: github-actions
+          started-at: ${{ steps.collect.outputs.started-at }}
+          vcs-url: ${{ steps.collect.outputs.vcs-url }}
+          vcs-revision: ${{ github.event.pull_request.head.sha || github.sha }}
+          vcs-branch: ${{ steps.collect.outputs.vcs-branch }}
+          vcs-message: ${{ steps.collect.outputs.vcs-message }}
+          metadata: ${{ steps.collect.outputs.metadata }}
+          ak-version: ${{ inputs.ak-version }}
+
+      - name: 📎 ak builds add-artifacts (the image)
+        id: artifacts
+        if: steps.decide.outputs.record == 'true' && steps.collect.outputs.artifacts != ''
+        uses: ./.ak-build-record/actions/build/artifactkeeper/build/artifacts-add
+        with:
+          url: ${{ inputs.keeper-url }}
+          token: ${{ steps.login.outputs.token }}
+          build-id: ${{ steps.create.outputs.build-id }}
+          artifacts: ${{ steps.collect.outputs.artifacts }}
+          install: "false"
+
+      # set the final status even when attaching the artifacts failed: a build left `running` misleads
+      - name: 🏁 ak builds update (the run's status)
+        id: update
+        if: always() && steps.decide.outputs.record == 'true' && steps.create.outputs.build-id != ''
+        uses: ./.ak-build-record/actions/build/artifactkeeper/build/update
+        with:
+          url: ${{ inputs.keeper-url }}
+          token: ${{ steps.login.outputs.token }}
+          build-id: ${{ steps.create.outputs.build-id }}
+          status: ${{ steps.decide.outputs.status }}
+          install: "false"
+
+      # Every run publishes what it did, on every outcome (a skip or an invalid input summarized itself in 🧭 decide).
+      - name: 📋 build record summary
+        if: always()
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          LIB: ${{ github.workspace }}/.ak-build-record/actions/build/artifactkeeper/build/lib
+          RECORD: ${{ steps.decide.outputs.record }}
+          KEEPER_URL: ${{ inputs.keeper-url }}
+          STATUS: ${{ steps.decide.outputs.status }}
+          REASON: ${{ steps.decide.outputs.reason }}
+          BUILD_NAME: ${{ steps.collect.outputs.build-name }}
+          BUILD_NUMBER: ${{ steps.collect.outputs.build-number }}
+          BUILD_ID: ${{ steps.create.outputs.build-id }}
+          LOGIN_OUTCOME: ${{ steps.login.outcome }}
+          CREATE_OUTCOME: ${{ steps.create.outcome }}
+          ARTIFACTS_OUTCOME: ${{ steps.artifacts.outcome }}
+          ARTIFACTS: ${{ steps.collect.outputs.artifacts }}
+          UPDATE_OUTCOME: ${{ steps.update.outcome }}
+          JOBS: ${{ steps.collect.outputs.jobs }}
+          JOBS_TRUNCATED: ${{ steps.collect.outputs.jobs-truncated }}
+          METADATA_BYTES: ${{ steps.collect.outputs.metadata-bytes }}
+        with:
+          script: |
+            const { existsSync } = await import('node:fs');
+            if (!existsSync(`${process.env.LIB}/record.ts`)) {
+              await core.summary.addRaw('## 🧾 Artifact Keeper build record\n\n❌ the helpers were not checked out: nothing was recorded.\n', true).write();
+              return;
+            }
+            const { summary } = await import(`${process.env.LIB}/record.ts`);
+            await summary({ core, exec, github, context });

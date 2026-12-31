@@ -224,6 +224,28 @@ What the config document cannot do (Keeper v1.13.2): delete, rename, or manage g
 tokens, CI-OIDC mappings or scan settings. Renames and deletes belong to `ops` (`rename` / `delete`: preview → gated
 run → a PR that records it), a later change.
 
+## Build records: `artifactkeeper-build-record.yaml` (a separate reusable)
+
+Not part of the repositories-as-code graph above: a reusable a build workflow adds as its **last** job to record the
+whole run as one Keeper build (status success / failed / cancelled, every job with its conclusion and link, and
+optionally the image, SBOM, attestations and scan counts in `build-record.v1` metadata). Secretless: GitHub OIDC →
+`artifact-keeper/login-action` → a short-lived token with `write:artifacts`; optional tailnet join. Built from the
+actions [`actions/build/artifactkeeper/build/{create,artifacts-add,update}`](../../actions/build/artifactkeeper/build/README.md)
+on the same capability.
+
+```yaml
+build-record:
+  needs: [docker, scan, scan-attest]
+  if: ${{ always() }}
+  uses: ohanalabs-ai/github-platform/.github/workflows/artifactkeeper-build-record.yaml@main
+  permissions: { id-token: write, actions: read, contents: read }
+  with: { keeper-url: https://keeper.example.com, needs-json: "${{ toJSON(needs) }}" }
+```
+
+It is a separate reusable, not a job of a build reusable, because listing the run's jobs needs `actions: read`, and a
+nested job may only ask for what its caller granted, checked at run start even when its `if` is false. Details,
+inputs, the status mapping and the limits: [the README](../../actions/build/artifactkeeper/build/README.md).
+
 ## Self-test
 
 [`artifact-keeper-selftest.yaml`](../../.github/workflows/artifact-keeper-selftest.yaml) runs the reusable offline over
