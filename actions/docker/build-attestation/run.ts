@@ -11,10 +11,13 @@
 //      FAIL_ON_UNVERIFIED, SCAN_MODE, TLOG, REKOR_URL, PUBLIC_KEY, PR_IMAGE_SUFFIX, GH_TOKEN (for gh; never on argv),
 //      ATTEST_PULL_REQUESTS (default "true"; "false" = PR builds are not attested and not verified),
 //      COMMENT_ON_PR (default "true"; "false" = job summary + outputs only, for a workflow that comments itself),
+//      PR_COMMENT_LAYOUT (timeline (default) = the docker-meta comment; card = the `build-attestation` + `deploy-stamp`
+//      sections of the image's ONE card comment, ../pr-card/card.ts),
 //      VERIFY_RETRIES (default 3), VERIFY_RETRY_SECONDS (default 15).
 // Outputs: level, markdown, attestation-urls (JSON), rekor-log-indexes (JSON), status, verified, attested_by,
 //          summary_markdown (= markdown, for the release-notes step), declared_slsa_build_level, subject, build_type.
 import type { Ctx } from "../image-security/types.ts";
+import { parseLayout, writeCardSections } from "../pr-card/card.ts";
 import {
   buildSection, markerFor, parseCosignVerify, parseGhVerify, parseTrustedSigners, upsertSection,
   GITHUB_OIDC_ISSUER, SPDX_PREDICATE, type BuildType, type Stamp, type Status, type TlogMode, type Verified,
@@ -162,7 +165,18 @@ export default async function run({ core, exec, github, context }: Ctx): Promise
   }
   if (forkPr) core.notice("fork pull request: no attestations and a read-only token — the report is in the job summary only");
   if (!commentOn) core.info("COMMENT_ON_PR is false — the report is in the job summary and outputs only");
-  if (commentOn && Number.isInteger(issue) && issue > 0) {
+  const { layout, warning } = parseLayout(e.PR_COMMENT_LAYOUT);
+  if (warning) core.warning(warning);
+  if (commentOn && Number.isInteger(issue) && issue > 0 && layout === "card") {
+    try {
+      const sections: Array<[string, string]> = [["build-attestation", r.card.attestation]];
+      if (r.card.stamp) sections.push(["deploy-stamp", r.card.stamp]);
+      const w = await writeCardSections({ github, owner, repo, issue, suffix, sections, info: core.info });
+      core.info(`🔏 build attestation written to card comment #${w.id} on #${issue} (${w.attempts} attempt(s))`);
+    } catch (err) {
+      core.warning(`could not write the build attestation card section on #${issue}: ${(err as Error).message}`);
+    }
+  } else if (commentOn && Number.isInteger(issue) && issue > 0) {
     const marker = markerFor(suffix);
     try {
       const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: issue, per_page: 100 });

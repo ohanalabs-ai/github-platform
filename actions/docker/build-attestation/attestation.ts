@@ -289,6 +289,9 @@ export interface SectionResult {
   md: string; level: Level; reason: string;
   attestationUrls: Array<{ kind: string; url: string }>;
   rekorLogIndexes: Array<{ kind: string; logIndex: string; log: "public" | "private" }>;
+  /** `pr-comment-layout: card`: the section as `## 🔏 Build attestation…` without the stamp, and the stamp on its own
+   *  (`## 🔏 Planeo deploy stamp…`, "" when no stamp job ran) */
+  card: { attestation: string; stamp: string };
 }
 
 export const NOT_ATTESTED_BY_SWITCH = "❕ not attested — attest-pull-requests: false";
@@ -375,7 +378,9 @@ export function buildSection(i: SectionInput): SectionResult {
   }
   w();
 
+  let stampFrom = -1, stampTo = -1;
   if (i.stamp?.ran) {
+    stampFrom = md.length;
     const s = i.stamp;
     const r = stampLedger(s);
     if (s.stamped) note("deploy-stamp", r);
@@ -384,6 +389,7 @@ export function buildSection(i: SectionInput): SectionResult {
     w(`* Public ledger record: ${s.stamped ? r.text : "—"}`);
     w("* Not a certificate: the stamp does not change the detected level.");
     w();
+    stampTo = md.length;
   }
 
   w("### How to verify it yourself"); w();
@@ -407,7 +413,15 @@ export function buildSection(i: SectionInput): SectionResult {
   else w("Nothing to verify for this digest.");
   w();
 
-  return { md: md.join("\n").replace(/\n+$/, "") + "\n", level: lv.level, reason: lv.reason, attestationUrls, rekorLogIndexes };
+  const tidy = (l: string[]) => l.join("\n").replace(/\n+$/, "") + "\n";
+  const rest = stampFrom >= 0 ? [...md.slice(0, stampFrom), ...md.slice(stampTo)] : [...md];
+  rest[0] = `#${rest[0]}`; // # 🔏 Build attestation… → ## (a section of the card)
+  const stampLines = stampFrom >= 0 ? md.slice(stampFrom, stampTo) : [];
+  if (stampLines.length) stampLines[0] = stampLines[0].replace(/^### /, "## ");
+  return {
+    md: tidy(md), level: lv.level, reason: lv.reason, attestationUrls, rekorLogIndexes,
+    card: { attestation: tidy(rest), stamp: stampLines.length ? tidy(stampLines) : "" },
+  };
 }
 
 /** Replace (or append) the `<!-- build-attestation:start -->…end -->` block inside a sticky comment body. */

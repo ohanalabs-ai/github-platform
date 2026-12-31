@@ -15,6 +15,8 @@ import {
   DEFAULT_TRUSTED_SIGNERS, SECTION_START, SECTION_END, workflowFileUrl, type Cert, type SectionInput,
 } from "./attestation.ts";
 import runReport, { pickTarget, selectMergedPr } from "./run.ts";
+import { fakeGithub } from "../pr-card/fake-github.ts";
+import { parseSections, upsertCardSections } from "../pr-card/card.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = JSON.parse(readFileSync(join(HERE, "fixtures/gh-attestation-verify.synthetic.json"), "utf8"));
@@ -276,7 +278,7 @@ function harness(o: { ghExit?: number; event?: string; head?: string; ref?: stri
   };
   return { out, summary, calls, writes, logs, assocCalls, failed: () => failed, ctx: { core, exec, github, context } };
 }
-const ENV_KEYS = ["NEEDS", "ATTEST_MODE", "PUSH_ATTESTATIONS", "SIGNER_WORKFLOW", "TRUSTED_SIGNERS", "DECLARED_LEVEL", "FAIL_ON_UNVERIFIED", "SCAN_MODE", "TLOG", "REKOR_URL", "PUBLIC_KEY", "PR_IMAGE_SUFFIX", "ATTEST_PULL_REQUESTS", "COMMENT_ON_PR", "VERIFY_RETRIES", "VERIFY_RETRY_SECONDS"];
+const ENV_KEYS = ["NEEDS", "ATTEST_MODE", "PUSH_ATTESTATIONS", "SIGNER_WORKFLOW", "TRUSTED_SIGNERS", "DECLARED_LEVEL", "FAIL_ON_UNVERIFIED", "SCAN_MODE", "TLOG", "REKOR_URL", "PUBLIC_KEY", "PR_IMAGE_SUFFIX", "ATTEST_PULL_REQUESTS", "COMMENT_ON_PR", "VERIFY_RETRIES", "VERIFY_RETRY_SECONDS", "PR_COMMENT_LAYOUT"];
 async function withEnv(vars: Record<string, string>, fn: () => Promise<void>) {
   const saved: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
@@ -578,4 +580,38 @@ test("report: Workflow file @ ref and Build signer are links built from the veri
   // no verified certificate → no links at all
   const none = buildSection(base({ status: "not-attested", provenance: undefined, sbom: undefined }));
   assert.doesNotMatch(none.md, /\/blob\//);
+});
+
+// ── pr-comment-layout: card ─────────────────────────────────────────────────────────────────────────────────────
+test("card: the 🔏 section and the deploy stamp go to their own card sections; timeline comment untouched", async () => {
+  const needs = JSON.stringify({
+    "pr-build": { result: "skipped", outputs: {} },
+    "ref-build": { result: "success", outputs: { image_subject: SUBJECT, comment_enabled: "true", pr_number: "14", image_suffix: "result" } },
+    "scan-attest": { result: "success", outputs: { stamped: "true", "tlog-index": "99" } },
+  });
+  const meta = { id: 5, body: "<!-- docker-meta: result -->\n## Docker image metadata", user: { type: "Bot" } };
+  const card = { id: 6, body: upsertCardSections(undefined, "result", [["build", "## 🐳 Build\n\nx"], ["sbom", "## 🧾 SBOM\n\ny"]]), user: { type: "Bot" } };
+  const g = fakeGithub([meta, card]);
+  const h = harness({ event: "pull_request" });
+  (h.ctx as { github: unknown }).github = g.github;
+  await withEnv({ ...RUN_ENV, NEEDS: needs, SCAN_MODE: "scan-attest", TLOG: "public", PR_COMMENT_LAYOUT: "card", VERIFY_RETRY_SECONDS: "0" }, () => runReport(h.ctx as never));
+  assert.equal(h.failed(), "");
+  assert.equal(g.comments.find((c) => c.id === 5)!.body, meta.body);
+  const b = g.comments.find((c) => c.id === 6)!.body;
+  assert.deepEqual(parseSections(b).map((x) => x.name), ["build", "sbom", "build-attestation", "deploy-stamp"]);
+  assert.match(b, /<!-- section:build-attestation -->\n## 🔏 Build attestation — merge build/);
+  assert.match(b, /<!-- section:deploy-stamp -->\n## 🔏 Planeo deploy stamp \(Vault Transit\)/);
+  const att = parseSections(b).find((x) => x.name === "build-attestation")!.text;
+  assert.doesNotMatch(att, /Planeo deploy stamp/);
+  assert.doesNotMatch(att, /^# /m);
+  // the run summary / outputs keep the full timeline section
+  assert.match(h.out.markdown, /^# 🔏 Build attestation/);
+  assert.match(h.out.markdown, /### 🔏 Planeo deploy stamp/);
+});
+
+test("card: buildSection().card without a stamp has no stamp part", () => {
+  const r = buildSection(base());
+  assert.equal(r.card.stamp, "");
+  assert.ok(r.card.attestation.startsWith("## 🔏 Build attestation"));
+  assert.equal(r.card.attestation.replace(/^#/, ""), r.md);
 });

@@ -13,7 +13,8 @@
 #      ohanalabs-ai/oahana-github docker-compose-devsecops-check-workflow.yaml `sbom` job): SBOM
 #      table + a vulnerability section with EVERY finding (also at `severity-threshold: NONE`), the Trivy
 #      and vulnerability-DB versions, the top fixes and — with `keeper-url` — links into Artifact Keeper,
-#      in the job summary and one sticky PR comment per image
+#      in the job summary and one sticky PR comment per image (`pr-comment-layout: card`: two sections of the
+#      image's ONE card comment instead — actions/docker/pr-card)
 #   5. a cosign `vuln` predicate of the scan (vuln-predicate.json, uploaded in the same artifact: outputs
 #      `report-artifact` + `vuln-predicate-path`) for docker-image-attest.yaml `mode: vuln`
 #      (docker-scan-attest.yaml `attest-vuln: true`)
@@ -52,6 +53,19 @@ on:
         description: Post/refresh one sticky PR comment per image on pull_request runs
         type: boolean
         default: true
+      pr-comment-layout:
+        description: >-
+          timeline (default — today: this scan's own sticky comment, marker `<!-- image-security:<repo> -->`) | card (the
+          `## 🧾 SBOM` + `## 🛡️ Vulnerability scan` sections of the image's ONE card comment, shared with the build's
+          🐳 Build and 🔏 Build attestation sections — set the same value on docker-multiarch-cicd.yaml).
+        type: string
+        default: timeline
+      image-name-suffix:
+        description: >-
+          card layout: the build's `image-name-suffix` (the card comment is keyed by it, `<!-- pr-card[: <suffix>] -->`).
+          Must equal what the build was given, else the scan lands in a card of its own.
+        type: string
+        default: ""
       keeper-url:
         description: >-
           Optional Artifact Keeper web URL (https only, e.g. https://artifactkeeper.platform.planeo.dev): the report
@@ -120,7 +134,9 @@ jobs:
           repository: ohanalabs-ai/github-platform
           ref: ${{ job.workflow_sha || github.job_workflow_sha }}
           path: .image-security
-          sparse-checkout: actions/docker/image-security
+          sparse-checkout: |
+            actions/docker/image-security
+            actions/docker/pr-card
           persist-credentials: false
 
       - name: Install Trivy + Syft (checksum-pinned)
@@ -183,6 +199,7 @@ jobs:
           KEEPER_URL: ${{ inputs.keeper-url }}
           KEEPER_REPOSITORY: ${{ inputs.keeper-repository }}
           ARTIFACT_NAME: ${{ steps.resolve.outputs.artifact || 'image-security-report' }}
+          PR_COMMENT_LAYOUT: ${{ inputs.pr-comment-layout }}  # card → also the two card sections (smaller budget)
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
@@ -229,6 +246,8 @@ jobs:
         env:
           REPO: ${{ steps.resolve.outputs.repo }}
           OUT_MD: image-security-report.md
+          PR_COMMENT_LAYOUT: ${{ inputs.pr-comment-layout }}
+          IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |

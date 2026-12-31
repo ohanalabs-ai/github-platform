@@ -48,6 +48,14 @@ Sticky comment: the PR (PR build), the merged PR of a `pull_request` `closed` re
 ref build on `push` — the ONE PR that `listPullRequestsAssociatedWithCommit(sha)` returns merged, with
 `merge_commit_sha === sha` and `base.ref ===` the pushed branch. Zero or several candidates: no comment and an info line;
 a lookup error is a warning, never a failure.
+With `PR_COMMENT_LAYOUT=card` (`pr-comment-layout: card`) the section goes to the `build-attestation` section of the image's
+card comment instead (`## 🔏 Build attestation…`), and the deploy stamp to its own `deploy-stamp` section
+(`actions/docker/pr-card`); the job summary and the `markdown` output are the same in both layouts.
+
+"Workflow file @ ref" and "Build signer" link to the workflow file (`workflowFileUrl`): only for a verified certificate URI
+of the strict shape `https://github.com/<owner>/<repo>/.github/workflows/<file>.y(a)ml@<ref>`, with `refs/heads/x` → `x`,
+`refs/tags/v` → `v`, a 40-hex ref → itself, `refs/pull/N/merge` → the certificate's source commit (same repository only),
+the signer → its Build Signer Digest. Anything else is plain escaped text.
 
 Outputs: `level` (L0–L3), `markdown`, `attestation-urls` (JSON `[{kind,url}]`), `rekor-log-indexes`
 (JSON `[{kind,logIndex,log}]`), and the old action's `status` (verified | not-attested | failed), `verified`,

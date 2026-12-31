@@ -304,6 +304,17 @@ on:
         required: false
         type: string
         default: ""
+      pr-comment-layout:
+        description: >-
+          How the PR comments look (products/devsecops-docker/README.md "PR comment layout"). timeline (default — today):
+          separate sticky comments (🐳 build metadata + 🔏 Build attestation in `<!-- docker-meta… -->`, the scan in
+          `<!-- image-security:… -->`). card: ONE sticky comment per image (`<!-- pr-card[: <image-name-suffix>] -->`)
+          with the sections 🐳 Build, 🧾 SBOM, 🛡️ Vulnerability scan, 🔏 Build attestation and the deploy stamp, in that
+          order; each job upserts only its own section. Passed to the embedded scan; a caller that runs
+          docker-image-security.yaml / docker-scan-attest.yaml as its own job passes the same value and image-name-suffix there.
+        required: false
+        type: string
+        default: timeline
 
 
     secrets:
@@ -755,10 +766,27 @@ jobs:
             echo '```';
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # after the build: a checkout before it could land in a `.` build context
+      - name: 📦 PR comment helpers (this reusable's own commit)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .pr-card
+          sparse-checkout: |
+            actions/docker/pr-card
+            actions/docker/build-attestation
+            actions/docker/image-security
+          persist-credentials: false
+
+      # actions/docker/pr-card/meta.ts — timeline: the same docker-meta comment as the old inline script, byte for byte;
+      # card: the `build` section of the image's card comment (inputs.pr-comment-layout)
       - name: Comment PR with build metadata
         if: github.event_name == 'pull_request'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
+          KIND: pr
           IMAGE: ${{ steps.pr_digest.outputs.image_base }}
           DIGEST: ${{ steps.pr_digest.outputs.digest }}
           TAGS: |
@@ -769,42 +797,12 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           SHORT_SHA: ${{ steps.vars.outputs.short_sha }}
           IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
+          PR_COMMENT_LAYOUT: ${{ inputs.pr-comment-layout }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            const {owner, repo} = context.repo;
-            const issue_number = Number(process.env.PR_NUMBER);
-            const suffix = process.env.IMAGE_SUFFIX;
-            const marker = `<!-- docker-meta${suffix ? ': ' + suffix : ''} -->`;
-            const image = process.env.IMAGE;
-            const shortSha = process.env.SHORT_SHA;
-            const [, org, pkgPath] = image.match(/ghcr\.io\/([^/]+)\/(.+)/) || [];
-            const encoded = pkgPath ? pkgPath.split('/').map(encodeURIComponent).join('%2F') : '';
-            const packageUrl = org ? `https://github.com/orgs/${org}/packages/container/package/${encoded}` : image;
-            const body = [
-              marker,
-              `## Docker image metadata — \`${image}:${shortSha}\``,
-              '',
-              '| Property | Value |',
-              '|---|---|',
-              `| Image | [${image}](${packageUrl}) |`,
-              `| Digest | \`${process.env.DIGEST}\` |`,
-              '',
-              '**Tags**',
-              '```',
-              process.env.TAGS.trim(),
-              '```',
-              '**Labels**',
-              '```',
-              process.env.LABELS.trim(),
-              '```',
-            ].join('\n');
-            const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number, per_page: 100 });
-            const previous = comments.find(c => c.user?.type === 'Bot' && c.body?.includes(marker));
-            if (previous) {
-              await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body });
-            } else {
-              await github.rest.issues.createComment({ owner, repo, issue_number, body });
-            }
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.pr-card/actions/docker/pr-card/meta.ts`);
+            await run({ core, exec, github, context });
 
   # Deletes the PR preview PACKAGE (`<repo>[/<image-name-suffix>]/pr/<N>`) when the PR closes (merged or not).
   # Fixed 2026-11-15: this job used to delete `<repo>/pr/<N>` and ignored `image-name-suffix`, so every suffixed
@@ -1149,10 +1147,25 @@ jobs:
             echo "Signed + attested (slsaprovenance1, spdxjson) \`${SUBJECT}\` with the OIDC identity of \`${GITHUB_WORKFLOW_REF}\` (Sigstore public good: Fulcio + Rekor)."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: 📦 PR comment helpers (this reusable's own commit)
+        if: ${{ steps.build_vars.outputs.comment_enabled == 'true' }}
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .pr-card
+          sparse-checkout: |
+            actions/docker/pr-card
+            actions/docker/build-attestation
+            actions/docker/image-security
+          persist-credentials: false
+
+      # actions/docker/pr-card/meta.ts (see pr-build)
       - name: Comment PR with build metadata
         if: ${{ steps.build_vars.outputs.comment_enabled == 'true' }}
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
+          KIND: ref
           IMAGE: ${{ steps.ref_build.outputs.image-base }}
           DIGEST: ${{ steps.ref_build.outputs.digest }}
           TAGS: |
@@ -1160,39 +1173,12 @@ jobs:
           PR_NUMBER: ${{ steps.build_vars.outputs.pr_number }}
           REF_NAME: ${{ steps.build_vars.outputs.effective_ref }}
           IMAGE_SUFFIX: ${{ steps.build_vars.outputs.image_suffix }}
+          PR_COMMENT_LAYOUT: ${{ inputs.pr-comment-layout }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            const {owner, repo} = context.repo;
-            const issue_number = Number(process.env.PR_NUMBER);
-            const suffix = process.env.IMAGE_SUFFIX;
-            const marker = `<!-- docker-meta${suffix ? ': ' + suffix : ''} -->`;
-            const image = process.env.IMAGE;
-            const imageTag = process.env.TAGS.trim().split('\n')[0].trim();
-            const [, org, pkgPath] = image.match(/ghcr\.io\/([^/]+)\/(.+)/) || [];
-            const encoded = pkgPath ? pkgPath.split('/').map(encodeURIComponent).join('%2F') : '';
-            const packageUrl = org ? `https://github.com/orgs/${org}/packages/container/package/${encoded}` : image;
-            const body = [
-              marker,
-              `## Docker image metadata — \`${imageTag}\``,
-              '',
-              '| Property | Value |',
-              '|---|---|',
-              `| Ref | \`${process.env.REF_NAME}\` |`,
-              `| Image | [${image}](${packageUrl}) |`,
-              `| Digest | \`${process.env.DIGEST}\` |`,
-              '',
-              '**Tags**',
-              '```',
-              process.env.TAGS.trim(),
-              '```',
-            ].join('\n');
-            const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number, per_page: 100 });
-            const previous = comments.find(c => c.user?.type === 'Bot' && c.body?.includes(marker));
-            if (previous) {
-              await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body });
-            } else {
-              await github.rest.issues.createComment({ owner, repo, issue_number, body });
-            }
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.pr-card/actions/docker/pr-card/meta.ts`);
+            await run({ core, exec, github, context });
 
   release-build:
     name: 🏷️ release
@@ -1496,80 +1482,29 @@ jobs:
       tag_name: ${{ steps.release.outputs.tag_name }}
 
     steps:
+      - name: 📦 release helpers (this reusable's own commit)
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ohanalabs-ai/github-platform
+          ref: ${{ job.workflow_sha || github.job_workflow_sha }}
+          path: .release
+          sparse-checkout: |
+            actions/docker/release
+            actions/docker/image-security
+          persist-credentials: false
+
+      # actions/docker/release/release.ts findOrCreate: lists releases INCLUDING drafts (getReleaseByTag misses drafts,
+      # so N per-image workflows on one tag each made a draft), reuses the tag's release, and after creating one keeps the
+      # lowest-id draft and deletes only this run's duplicate (never a published release, never another run's draft).
       - name: Find or create draft GitHub release
         id: release
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           TAG_NAME: ${{ needs.release-build.outputs.effective_ref }}
         with:
           script: |
-            const { owner, repo } = context.repo;
-            const tag = process.env.TAG_NAME;
-
-            if (!tag) {
-              core.setFailed(
-                'The release-build job did not provide an effective_ref tag.'
-              );
-              return;
-            }
-
-            let release;
-            let created = false;
-
-            try {
-              const response = await github.rest.repos.getReleaseByTag({
-                owner,
-                repo,
-                tag
-              });
-
-              release = response.data;
-
-              core.info(
-                `Found existing GitHub Release for tag ${tag}: ` +
-                `${release.html_url}`
-              );
-            } catch (error) {
-              if (error.status !== 404) {
-                throw error;
-              }
-
-              const prerelease =
-                /(?:^|[-.])(alpha|beta|rc|pre)(?:[-.\/\d]|$)/i.test(tag);
-
-              core.info(
-                `No GitHub Release exists for tag ${tag}; ` +
-                'creating a draft release.'
-              );
-
-              const response = await github.rest.repos.createRelease({
-                owner,
-                repo,
-                tag_name: tag,
-                name: tag,
-                draft: true,
-                prerelease,
-                generate_release_notes: true
-              });
-
-              release = response.data;
-              created = true;
-
-              core.notice(
-                `Created draft GitHub Release for ${tag}: ` +
-                `${release.html_url}`
-              );
-            }
-
-            core.setOutput('release_id', String(release.id));
-            core.setOutput('release_url', release.html_url);
-            core.setOutput('release_created', String(created));
-            core.setOutput('release_draft', String(release.draft));
-            core.setOutput(
-              'release_prerelease',
-              String(release.prerelease)
-            );
-            core.setOutput('tag_name', release.tag_name);
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.release/actions/docker/release/find-or-create.ts`);
+            await run({ core, exec, github, context });
 
       - name: Summarize prepared release
         shell: bash
@@ -1652,6 +1587,8 @@ jobs:
           sparse-checkout: |
             actions/docker/build-attestation
             actions/docker/image-security
+            actions/docker/pr-card
+            actions/docker/release
           persist-credentials: false
 
       - name: 🔑 Login to GHCR (read — gh attestation verify / cosign resolve the digest)
@@ -1686,16 +1623,20 @@ jobs:
           PR_IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
           # false → a PR build is reported "❕ not attested — attest-pull-requests: false" (never fails)
           ATTEST_PULL_REQUESTS: ${{ inputs.attest-pull-requests }}
+          # timeline → the docker-meta comment (unchanged); card → the build-attestation + deploy-stamp card sections
+          PR_COMMENT_LAYOUT: ${{ inputs.pr-comment-layout }}
         with:
           script: |
             const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.build-attestation/actions/docker/build-attestation/run.ts`);
             await run({ core, exec, github, context });
 
+      # actions/docker/release/release.ts publish: one `<!-- slsa-report[:<suffix>]:start/end -->` section PER IMAGE (empty
+      # suffix = the old single pair, byte for byte), upserted in suffix order; re-read before the update, retried on change
       - name: Add SLSA report and publish GitHub release
         if: |
           steps.report.outputs.build_type == 'release' &&
           steps.report.outputs.verified == 'true'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           RELEASE_ID: ${{ needs['github-release'].outputs.release_id }}
           RELEASE_URL: ${{ needs['github-release'].outputs.release_url }}
@@ -1706,91 +1647,11 @@ jobs:
           VERIFIED: ${{ steps.report.outputs.verified }}
           # the `# 🔏 Build attestation` section (actions/docker/build-attestation)
           SLSA_REPORT: ${{ steps.report.outputs.summary_markdown }}
+          IMAGE_SUFFIX: ${{ inputs.image-name-suffix }}
         with:
           script: |
-            const { owner, repo } = context.repo;
-            const releaseId = Number(process.env.RELEASE_ID);
-            const tag = process.env.TAG_NAME;
-
-            if (!Number.isInteger(releaseId) || releaseId <= 0) {
-              core.setFailed(
-                `Invalid GitHub Release ID: ${process.env.RELEASE_ID}`
-              );
-              return;
-            }
-
-            const repositoryUrl =
-              `${context.serverUrl}/${owner}/${repo}`;
-            const tagUrl =
-              `${repositoryUrl}/releases/tag/${encodeURIComponent(tag)}`;
-            const packageUrl =
-              `${repositoryUrl}/pkgs/container/${encodeURIComponent(repo)}`;
-            const workflowRunUrl =
-              `${repositoryUrl}/actions/runs/${context.runId}`;
-
-            const markerStart = '<!-- slsa-report:start -->';
-            const markerEnd = '<!-- slsa-report:end -->';
-
-            const response = await github.rest.repos.getRelease({
-              owner,
-              repo,
-              release_id: releaseId
-            });
-
-            const release = response.data;
-
-            if (release.tag_name !== tag) {
-              core.setFailed(
-                `Prepared release tag ${release.tag_name} does not match ` +
-                `the verified tag ${tag}.`
-              );
-              return;
-            }
-
-            const slsaSection = `${markerStart}
-            ## 🛡️ SLSA verification
-
-            | Property | Value |
-            |---|---|
-            | Status | ✅ Verified |
-            | Tag | [\`${tag}\`](${tagUrl}) |
-            | Container package | [\`${process.env.IMAGE}\`](${packageUrl}) |
-            | Digest | \`${process.env.DIGEST}\` |
-            | Subject | \`${process.env.SUBJECT}\` |
-            | Workflow run | [View verification run](${workflowRunUrl}) |
-
-            ${process.env.SLSA_REPORT || ''}
-
-            ${markerEnd}`;
-
-            const escapeRegex = value =>
-              value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-            const existingSection = new RegExp(
-              `${escapeRegex(markerStart)}[\\s\\S]*?${escapeRegex(markerEnd)}`,
-              'm'
-            );
-
-            const currentBody = release.body || '';
-
-            const body = existingSection.test(currentBody)
-              ? currentBody.replace(existingSection, slsaSection)
-              : `${currentBody.trimEnd()}
-
-            ${slsaSection}`.trim();
-
-            await github.rest.repos.updateRelease({
-              owner,
-              repo,
-              release_id: releaseId,
-              body,
-              draft: false
-            });
-
-            core.notice(
-              `Published verified release ${tag}: ` +
-              `${process.env.RELEASE_URL || tagUrl}`
-            );
+            const { default: run } = await import(`${process.env.GITHUB_WORKSPACE}/.build-attestation/actions/docker/release/publish.ts`);
+            await run({ core, exec, github, context });
 
   # 🐳 Cloud-native Docker review + the computed build graph (inputs.docker-review). Read-only on the repo; its only
   # write is the reviewer's sticky PR comment. Never blocks the build: a reviewer failure is reported, not fatal.
@@ -1876,6 +1737,8 @@ jobs:
       keeper-url: ${{ inputs.keeper-url }}
       keeper-repository: ${{ inputs.keeper-repository }}
       github-actions-runner: ${{ inputs.github-actions-runner }}
+      pr-comment-layout: ${{ inputs.pr-comment-layout }}
+      image-name-suffix: ${{ inputs.image-name-suffix }}
 
   scan-attest:
     name: 🔏 deploy stamp
@@ -1907,3 +1770,5 @@ jobs:
       tailscale-oauth-client-id: ${{ inputs.tailscale-oauth-client-id }}
       tailscale-audience: ${{ inputs.tailscale-audience }}
       runs-on: ${{ inputs.github-actions-runner }}
+      pr-comment-layout: ${{ inputs.pr-comment-layout }}
+      image-name-suffix: ${{ inputs.image-name-suffix }}

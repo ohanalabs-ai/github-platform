@@ -39,6 +39,8 @@ this reusable. An empty `image` (nothing built, e.g. a closed PR) skips the scan
 | `ignore-unfixed` | `false` | Only findings with a fixed version count against the threshold; all stay in the report |
 | `sbom-source` | `build` | `build`: the SPDX SBOM the build attested to the image (GitHub attestation, else cosign), falling back to Syft when absent; `generate`: always Syft |
 | `add-pr-comment` | `true` | One sticky PR comment per image on `pull_request` runs |
+| `pr-comment-layout` | `timeline` | `timeline`: this scan's own sticky comment (today). `card`: the `## 🧾 SBOM` + `## 🛡️ Vulnerability scan` sections of the image's ONE card comment, shared with the build ([devsecops-docker README, PR comment layout](../devsecops-docker/README.md#pr-comment-layout-timeline-or-card)); set the same value as on the build |
+| `image-name-suffix` | `""` | `card` only: the build's `image-name-suffix` — the card comment is keyed by it |
 | `keeper-url` | `""` | Artifact Keeper web URL (https only; anything else is ignored with a warning): the report gains links into Keeper's findings, scans and package search |
 | `keeper-repository` | `""` | Keeper repository key: narrows the package-search link and adds a link to the repository |
 
@@ -66,7 +68,7 @@ The same format as Vionix's `actions/docker/sbom-reporter` (used by the `sbom` j
 image. Below it, **also with `severity-threshold: NONE`**: the Trivy and vulnerability-DB versions (from
 `trivy version --format json`, "unknown" when unavailable), the policy and gate result, totals / fixable / unfixed per
 severity, the top fixes ("upgrade X to ≥ Y fixes N"), and **every finding** — one collapsible section per severity
-(CRITICAL and HIGH open) with the id linked to Trivy's `PrimaryURL` (https) or to avd.aquasec.com, package, installed,
+(all CLOSED by default — the heading `CRITICAL — 9 finding(s)` stays visible, the table opens on click) with the id linked to Trivy's `PrimaryURL` (https) or to avd.aquasec.com, package, installed,
 fixed, target/type and title. Trivy and SBOM strings are escaped before they reach a table. The markdown is kept under
 60 000 characters (GitHub's limit is 65 536): the lowest severities' rows are dropped first and counted
 ("… N more findings in the `<artifact>` artifact"). With `keeper-url`, an Artifact Keeper section links to Keeper's

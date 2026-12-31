@@ -268,3 +268,29 @@ test("card parts: the Keeper block is demoted to ###", () => {
   assert.match(r.card.vulns, /^### :link: Artifact Keeper$/m);
   assert.match(r.md, /^## :link: Artifact Keeper$/m); // the run summary / timeline comment is unchanged
 });
+
+test("PR comment, card layout: writes the sbom + vulnerability-scan sections only; timeline marker untouched", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fakeGithub } = await import("../pr-card/fake-github.ts");
+  const { parseSections, upsertCardSections } = await import("../pr-card/card.ts");
+  const { default: runComment } = await import("./comment.ts");
+  const dir = mkdtempSync(join(tmpdir(), "card-"));
+  const r = buildReport({ ...full, threshold: "NONE" });
+  writeFileSync(join(dir, "sbom.md"), r.card.sbom);
+  writeFileSync(join(dir, "vulns.md"), r.card.vulns);
+  const timeline = { id: 3, body: "<!-- image-security:ghcr.io/o/r/vote/pr/14 -->\nold", user: { type: "Bot" } };
+  const card = { id: 4, body: upsertCardSections(undefined, "vote", [["build-attestation", "## 🔏 Build attestation\n\nz"]]), user: { type: "Bot" } };
+  const g = fakeGithub([timeline, card]);
+  const env: Record<string, string> = { PR_COMMENT_LAYOUT: "card", IMAGE_SUFFIX: "vote", REPO: "ghcr.io/o/r/vote/pr/14", OUT_CARD_SBOM_MD: join(dir, "sbom.md"), OUT_CARD_VULNS_MD: join(dir, "vulns.md"), GITHUB_RUN_ID: "9" };
+  const saved: Record<string, string | undefined> = {};
+  for (const k of Object.keys(env)) { saved[k] = process.env[k]; process.env[k] = env[k]; }
+  try {
+    await runComment({ core: { info: () => {}, warning: () => {} }, github: g.github, context: { payload: { pull_request: { number: 14 } }, repo: { owner: "o", repo: "r" } } } as never);
+  } finally { for (const k of Object.keys(env)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+  assert.equal(g.comments.find((c) => c.id === 3)!.body, timeline.body);
+  const b = g.comments.find((c) => c.id === 4)!.body;
+  assert.deepEqual(parseSections(b).map((x) => x.name), ["sbom", "vulnerability-scan", "build-attestation"]);
+  assert.match(b, /\[Scan run\]\(https:\/\/github\.com\/o\/r\/actions\/runs\/9\)/);
+});
