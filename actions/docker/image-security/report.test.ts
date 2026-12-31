@@ -97,11 +97,11 @@ const rich = {
 };
 const full = { ...base, trivy: rich, scanner, ignoreUnfixed: false };
 
-test("threshold NONE still lists every finding, per severity, CRITICAL and HIGH open", () => {
+test("threshold NONE still lists every finding, per severity, every group closed", () => {
   const r = buildReport({ ...full, threshold: "NONE" });
   assert.equal(r.status, "pass");
-  assert.match(r.md, /<details open>\n  <summary>CRITICAL — 1 finding\(s\)<\/summary>/);
-  assert.match(r.md, /<details open>\n  <summary>HIGH — 1 finding\(s\)<\/summary>/);
+  assert.match(r.md, /<details>\n  <summary>CRITICAL — 1 finding\(s\)<\/summary>/);
+  assert.match(r.md, /<details>\n  <summary>HIGH — 1 finding\(s\)<\/summary>/);
   assert.match(r.md, /<details>\n  <summary>MEDIUM — 1 finding\(s\)<\/summary>/);
   assert.match(r.md, /\|ID\|Package\|Installed\|Fixed\|Target \/ Type\|Title\|/);
   assert.match(r.md, /\* Gate: pass — report only, nothing blocks/);
@@ -224,4 +224,47 @@ test("vuln predicate has the cosign vuln/v1 shape", () => {
   const bare = buildVulnPredicate({ trivy: {}, runUrl: "", eventId: "", builderId: "" }) as any;
   assert.equal(bare.scanner.version, "unknown");
   assert.ok(!Number.isNaN(Date.parse(bare.metadata.scanStartedOn)));
+});
+
+test("findings are collapsed: no group is open, the headings and the severity table stay visible", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.ok(!r.md.includes("<details open"), "no <details open> anywhere");
+  for (const sev of ["CRITICAL", "HIGH", "MEDIUM", "LOW"]) assert.match(r.md, new RegExp(`<details>\\n  <summary>${sev} — 1 finding\\(s\\)</summary>`));
+  // the summary table and the top fixes are outside every <details>
+  const firstDetailsAfterVulns = r.md.indexOf("<details>", r.md.indexOf("## :shield:"));
+  assert.ok(r.md.indexOf("|Severity|Total|Fixable|Unfixed|") < firstDetailsAfterVulns);
+  assert.ok(r.md.indexOf("### Top fixes") < firstDetailsAfterVulns);
+  // every <details> is closed by a </details>
+  assert.equal(r.md.match(/<details>/g)?.length, r.md.match(/<\/details>/g)?.length);
+});
+
+test("truncation keeps working with the collapsed markup: balanced <details>, within the limit, remainder counted", () => {
+  const r = buildReport({ ...base, trivy: manyVulns(3000), scanner, threshold: "NONE", ignoreUnfixed: false });
+  assert.ok(r.md.length <= 60000, `markdown is ${r.md.length} chars`);
+  assert.ok(!r.md.includes("<details open"));
+  assert.equal(r.md.match(/<details>/g)?.length, r.md.match(/<\/details>/g)?.length);
+  assert.ok(r.omitted > 0);
+  assert.match(r.md, /<summary>CRITICAL — 3 finding\(s\)<\/summary>/);
+  assert.match(r.md, /… \d+ more finding\(s\) in the `image-security-report` artifact/);
+});
+
+test("card parts: 🧾 SBOM + 🛡️ Vulnerability scan, collapsed, within CARD_MAX_CHARS, same counts", async () => {
+  const { CARD_MAX_CHARS } = await import("./report.ts");
+  const r = buildReport({ ...base, trivy: manyVulns(3000), scanner, threshold: "NONE", ignoreUnfixed: false, maxChars: CARD_MAX_CHARS });
+  assert.ok(r.card.sbom.startsWith("## 🧾 SBOM\n"));
+  assert.match(r.card.sbom, /\* Image: /);
+  assert.match(r.card.sbom, /<summary>Dependencies<\/summary>/);
+  assert.ok(!r.card.sbom.includes(":shield:"));
+  assert.ok(r.card.vulns.startsWith("## 🛡️ Vulnerability scan — :white_check_mark: pass\n"));
+  assert.match(r.card.vulns, /\|Severity\|Total\|Fixable\|Unfixed\|/);
+  assert.ok(!r.card.vulns.includes("<details open"));
+  assert.ok(!/^# /m.test(r.card.sbom + r.card.vulns), "no H1 inside the card sections");
+  assert.ok(r.card.sbom.length + r.card.vulns.length <= CARD_MAX_CHARS, `${r.card.sbom.length + r.card.vulns.length}`);
+  assert.ok(r.omitted > 0);
+});
+
+test("card parts: the Keeper block is demoted to ###", () => {
+  const r = buildReport({ ...full, threshold: "NONE", keeperUrl: "https://keeper.example" });
+  assert.match(r.card.vulns, /^### :link: Artifact Keeper$/m);
+  assert.match(r.md, /^## :link: Artifact Keeper$/m); // the run summary / timeline comment is unchanged
 });

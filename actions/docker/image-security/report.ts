@@ -5,8 +5,9 @@
 // `# :jigsaw: SBOM Report` → `## :whale: <image>` → `* Revision:` → a collapsed
 // `|Dependency|Version|Type|` table; the same markdown goes to the job summary and to one sticky PR
 // comment per image. Below it: the policy verdict, a severity table (total / fixable / unfixed), the
-// top fixes, EVERY finding (one collapsible section per severity — also when the threshold is NONE),
-// and, when `keeper-url` is set, links into Artifact Keeper's web UI.
+// top fixes, EVERY finding (one collapsible section per severity — also when the threshold is NONE — CLOSED by
+// default, every severity: the heading `CRITICAL — 9 finding(s)` stays visible, the table opens on click), and, when
+// `keeper-url` is set, links into Artifact Keeper's web UI.
 //
 // Everything Trivy/the SBOM/the inputs provide is untrusted: it is escaped before it reaches a table.
 // The markdown stays within MAX_CHARS (GitHub's comment/summary limit is 65 536): the lowest severities'
@@ -15,7 +16,8 @@
 // buildReport() is pure (unit-tested by report.test.ts); run() is the github-script entry point.
 // Inputs (env): SBOM, TRIVY_JSON, TRIVY_VERSION_JSON (optional: `trivy version --format json`; absent → "unknown"),
 // IMAGE, DIGEST, REVISION, THRESHOLD, IGNORE_UNFIXED, SBOM_ORIGIN, OUT_MD, KEEPER_URL, KEEPER_REPOSITORY,
-// ARTIFACT_NAME, OUT_META (optional: also write the verdict as JSON — consumed by pr-security-synchronizer.yaml).
+// ARTIFACT_NAME, OUT_META (optional: also write the verdict as JSON — consumed by pr-security-synchronizer.yaml),
+// PR_COMMENT_LAYOUT (`card` → also OUT_CARD_SBOM_MD / OUT_CARD_VULNS_MD, the two card sections, within CARD_MAX_CHARS).
 // Outputs: status (pass|policy-fail), <severity>-count, blocking-count, package-count.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { repoOf } from "./resolve.ts";
@@ -25,6 +27,9 @@ export const ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"] as const;
 export type Severity = (typeof ORDER)[number];
 /** Stay well under GitHub's 65 536-character comment / summary limit. */
 export const MAX_CHARS = 60000;
+/** Budget of the scan's two sections (🧾 SBOM + 🛡️ Vulnerability scan) inside the ONE `pr-comment-layout: card` comment,
+ *  which also holds 🐳 Build, 🔏 Build attestation and the deploy stamp — together they stay under 65 536. */
+export const CARD_MAX_CHARS = 45000;
 const DEPS_MAX_CHARS = 20000;
 const TOP_FIXES = 15;
 
@@ -56,6 +61,8 @@ export interface ReportInput {
 }
 export interface ReportResult {
   md: string; status: "pass" | "policy-fail";
+  /** the same report split for the `card` PR-comment layout: `## 🧾 SBOM` and `## 🛡️ Vulnerability scan` */
+  card: { sbom: string; vulns: string };
   counts: Record<Severity, number>; fixable: Record<Severity, number>;
   blocking: Vuln[]; packageCount: number;
   /** findings left out of the markdown to respect the size limit (they stay in the artifact) */
@@ -157,6 +164,7 @@ export function buildReport(input: ReportInput): ReportResult {
   const artifact = input.artifactName || "image-security-report";
   const scanner = input.scanner || UNKNOWN_SCANNER;
   const warnings: string[] = [];
+  const depsMax = Math.min(DEPS_MAX_CHARS, Math.floor(max / 3));
   const deps: Array<[string, string, string]> = [];
   for (const p of input.sbom.packages || []) {
     if (p.SPDXID === "SPDXRef-DocumentRoot" || (p.primaryPackagePurpose || "") === "CONTAINER") continue;
@@ -195,6 +203,7 @@ export function buildReport(input: ReportInput): ReportResult {
   const w = (s: string) => before.push(s);
   w("# :jigsaw: SBOM Report"); w("");
   w(`## :whale: ${esc(input.image)}`); w("");
+  const sbomStart = before.length;
   w(`* Revision: ${esc(input.revision)}`);
   w(`* Digest: \`${esc(input.digest)}\``);
   w(`* SBOM: ${esc(input.sbomOrigin)}`);
@@ -204,7 +213,7 @@ export function buildReport(input: ReportInput): ReportResult {
   let depChars = 0, depShown = 0;
   for (const [n, ver, t] of deps) {
     const row = `|${esc(n)}|${esc(ver)}|${esc(t)}|`;
-    if (depChars + row.length + 1 > DEPS_MAX_CHARS) break;
+    if (depChars + row.length + 1 > depsMax) break;
     w(row); depChars += row.length + 1; depShown++;
   }
   if (depShown < deps.length) w(`|… ${deps.length - depShown} more in the \`${esc(artifact)}\` artifact||||`);
@@ -212,6 +221,7 @@ export function buildReport(input: ReportInput): ReportResult {
 
   // ---- image security (Trivy on the SBOM) ----
   const icon = status === "pass" ? ":white_check_mark:" : ":x:";
+  const vulnStart = before.length;
   const rule = threshold === "NONE" ? "report only" : `fail on ${threshold} or above` + (input.ignoreUnfixed ? ", fixed only" : "");
   w(`## :shield: Vulnerabilities — ${icon} ${status}`); w("");
   w(`* Policy: ${rule}`);
@@ -255,8 +265,8 @@ export function buildReport(input: ReportInput): ReportResult {
   for (const sev of ORDER) {
     const list = vulns.filter((v) => v.sev === sev);
     if (!list.length) continue;
-    const open = sev === "CRITICAL" || sev === "HIGH" ? " open" : "";
-    const head = [`<details${open}>`, `  <summary>${sev} — ${list.length} finding(s)</summary>`, ""];
+    // closed for every severity (owner ask 2026-12-31: the open CRITICAL/HIGH tables made the comment too long)
+    const head = ["<details>", `  <summary>${sev} — ${list.length} finding(s)</summary>`, ""];
     const table = ["|ID|Package|Installed|Fixed|Target / Type|Title|", "|---|---|---|---|---|---|"];
     const note = (n: number) => `… ${n} more finding(s) in the \`${esc(artifact)}\` artifact`;
     const overhead = head.join("\n").length + table.join("\n").length + note(list.length).length + 40;
@@ -282,7 +292,12 @@ export function buildReport(input: ReportInput): ReportResult {
   if (omitted) warnings.push(`${omitted} finding(s) omitted from the report to stay under the size limit`);
 
   const md = [...before, ...findings, ...after].join("\n").replace(/\n+$/, "") + "\n";
-  return { md, status, counts, fixable, blocking, packageCount: deps.length, omitted, warnings };
+  const card = {
+    sbom: ["## 🧾 SBOM", "", `* Image: ${esc(input.image)}`, ...before.slice(sbomStart, vulnStart)].join("\n").replace(/\n+$/, "") + "\n",
+    vulns: [`## 🛡️ Vulnerability scan — ${icon} ${status}`, ...before.slice(vulnStart + 1), ...findings,
+      ...after.map((l) => (l.startsWith("## ") ? `#${l}` : l))].join("\n").replace(/\n+$/, "") + "\n",
+  };
+  return { md, card, status, counts, fixable, blocking, packageCount: deps.length, omitted, warnings };
 }
 
 function readOptional(path: string | undefined): string | undefined {
@@ -292,8 +307,9 @@ function readOptional(path: string | undefined): string | undefined {
 export default async function run({ core }: Ctx): Promise<void> {
   const env = process.env;
   let r: ReportResult;
+  let cardR: ReportResult | undefined;
   try {
-    r = buildReport({
+    const input: ReportInput = {
       sbom: JSON.parse(readFileSync(env.SBOM || "sbom.spdx.json", "utf8")),
       trivy: JSON.parse(readFileSync(env.TRIVY_JSON || "trivy.json", "utf8")),
       image: env.IMAGE || "", digest: env.DIGEST || "", revision: env.REVISION || "", sbomOrigin: env.SBOM_ORIGIN || "",
@@ -301,12 +317,19 @@ export default async function run({ core }: Ctx): Promise<void> {
       scanner: parseTrivyVersion(readOptional(env.TRIVY_VERSION_JSON)),
       keeperUrl: env.KEEPER_URL || "", keeperRepository: env.KEEPER_REPOSITORY || "",
       artifactName: env.ARTIFACT_NAME || "image-security-report",
-    });
+    };
+    r = buildReport(input);
+    // `pr-comment-layout: card`: the same report again within the card's smaller budget, split into its two sections
+    if ((env.PR_COMMENT_LAYOUT || "").trim() === "card") cardR = buildReport({ ...input, maxChars: CARD_MAX_CHARS });
   } catch (e) {
     return core.setFailed(e instanceof Error ? e.message : String(e));
   }
   for (const m of r.warnings) core.warning(m);
   writeFileSync(env.OUT_MD || "image-security-report.md", r.md);
+  if (cardR) {
+    writeFileSync(env.OUT_CARD_SBOM_MD || "image-security-card-sbom.md", cardR.card.sbom);
+    writeFileSync(env.OUT_CARD_VULNS_MD || "image-security-card-vulns.md", cardR.card.vulns);
+  }
   if (env.OUT_META) {
     const threshold = (env.THRESHOLD || "CRITICAL").toUpperCase();
     writeFileSync(env.OUT_META, JSON.stringify({
