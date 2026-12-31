@@ -5,10 +5,10 @@ Set a recorded build's status: `ak builds update <id> --status pending|running|s
 
 ```yaml
 - if: always() && steps.build.outputs.build-id != ''
-  uses: ./.platform/actions/build/artifactkeeper/build/update
+  uses: ohanalabs-ai/github-platform/actions/build/artifactkeeper/build/update@main
   with:
     url: https://keeper.example.com
-    token: ${{ steps.ak.outputs.token }}
+    token: ${{ env.AK_TOKEN }}                # fetched by the client job
     build-id: ${{ steps.build.outputs.build-id }}
     status: ${{ job.status == 'success' && 'success' || 'failed' }}
     install: "false"

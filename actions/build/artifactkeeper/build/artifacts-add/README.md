@@ -4,10 +4,10 @@ Attach artifacts to a recorded build: `ak builds add-artifacts <id> --artifact n
 with one `--artifact` per artifact.
 
 ```yaml
-- uses: ./.platform/actions/build/artifactkeeper/build/artifacts-add
+- uses: ohanalabs-ai/github-platform/actions/build/artifactkeeper/build/artifacts-add@main
   with:
     url: https://keeper.example.com
-    token: ${{ steps.ak.outputs.token }}
+    token: ${{ env.AK_TOKEN }}                # fetched by the client job
     build-id: ${{ steps.build.outputs.build-id }}
     install: "false"                      # build/create already installed ak in this job
     artifacts: |

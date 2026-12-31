@@ -4,16 +4,14 @@ Record a build in Artifact Keeper: `ak builds create <name> --number <n> [--agen
 [--vcs-revision] [--vcs-branch] [--vcs-message] [--metadata <json>]`. Output: `build-id`.
 
 ```yaml
-permissions: { id-token: write, contents: read }
+# The CLIENT job reaches Keeper and holds the token BEFORE this step (its own network and secret store,
+# e.g. tailscale/join + vault/fetch-secrets → env AK_TOKEN). This action never joins a network or fetches a token.
 steps:
-  - id: ak
-    uses: artifact-keeper/login-action@45efcad6458b96d5f3f6660e787b2503686bbea9 # v1.0.1
-    with: { url: https://keeper.example.com }
   - id: build
-    uses: ./.platform/actions/build/artifactkeeper/build/create
+    uses: ohanalabs-ai/github-platform/actions/build/artifactkeeper/build/create@main
     with:
       url: https://keeper.example.com
-      token: ${{ steps.ak.outputs.token }}
+      token: ${{ env.AK_TOKEN }}
       name: ${{ github.repository }}/${{ github.workflow }}
       number: ${{ github.run_number }}            # NEVER github.run_id: Keeper's build_number is an i32
       vcs-url: ${{ github.server_url }}/${{ github.repository }}
