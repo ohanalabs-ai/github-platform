@@ -1100,6 +1100,7 @@ jobs:
             actions/oci
             actions/docker/build-attestation
             actions/docker/image-security
+            actions/docker/pr-card
           persist-credentials: false
 
       - name: 🛡️ resolve the SLSA report inputs

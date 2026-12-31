@@ -97,11 +97,11 @@ const rich = {
 };
 const full = { ...base, trivy: rich, scanner, ignoreUnfixed: false };
 
-test("threshold NONE still lists every finding, per severity, CRITICAL and HIGH open", () => {
+test("threshold NONE still lists every finding, per severity, every group closed", () => {
   const r = buildReport({ ...full, threshold: "NONE" });
   assert.equal(r.status, "pass");
-  assert.match(r.md, /<details open>\n  <summary>CRITICAL — 1 finding\(s\)<\/summary>/);
-  assert.match(r.md, /<details open>\n  <summary>HIGH — 1 finding\(s\)<\/summary>/);
+  assert.match(r.md, /<details>\n  <summary>CRITICAL — 1 finding\(s\)<\/summary>/);
+  assert.match(r.md, /<details>\n  <summary>HIGH — 1 finding\(s\)<\/summary>/);
   assert.match(r.md, /<details>\n  <summary>MEDIUM — 1 finding\(s\)<\/summary>/);
   assert.match(r.md, /\|ID\|Package\|Installed\|Fixed\|Target \/ Type\|Title\|/);
   assert.match(r.md, /\* Gate: pass — report only, nothing blocks/);
@@ -224,4 +224,73 @@ test("vuln predicate has the cosign vuln/v1 shape", () => {
   const bare = buildVulnPredicate({ trivy: {}, runUrl: "", eventId: "", builderId: "" }) as any;
   assert.equal(bare.scanner.version, "unknown");
   assert.ok(!Number.isNaN(Date.parse(bare.metadata.scanStartedOn)));
+});
+
+test("findings are collapsed: no group is open, the headings and the severity table stay visible", () => {
+  const r = buildReport({ ...full, threshold: "NONE" });
+  assert.ok(!r.md.includes("<details open"), "no <details open> anywhere");
+  for (const sev of ["CRITICAL", "HIGH", "MEDIUM", "LOW"]) assert.match(r.md, new RegExp(`<details>\\n  <summary>${sev} — 1 finding\\(s\\)</summary>`));
+  // the summary table and the top fixes are outside every <details>
+  const firstDetailsAfterVulns = r.md.indexOf("<details>", r.md.indexOf("## :shield:"));
+  assert.ok(r.md.indexOf("|Severity|Total|Fixable|Unfixed|") < firstDetailsAfterVulns);
+  assert.ok(r.md.indexOf("### Top fixes") < firstDetailsAfterVulns);
+  // every <details> is closed by a </details>
+  assert.equal(r.md.match(/<details>/g)?.length, r.md.match(/<\/details>/g)?.length);
+});
+
+test("truncation keeps working with the collapsed markup: balanced <details>, within the limit, remainder counted", () => {
+  const r = buildReport({ ...base, trivy: manyVulns(3000), scanner, threshold: "NONE", ignoreUnfixed: false });
+  assert.ok(r.md.length <= 60000, `markdown is ${r.md.length} chars`);
+  assert.ok(!r.md.includes("<details open"));
+  assert.equal(r.md.match(/<details>/g)?.length, r.md.match(/<\/details>/g)?.length);
+  assert.ok(r.omitted > 0);
+  assert.match(r.md, /<summary>CRITICAL — 3 finding\(s\)<\/summary>/);
+  assert.match(r.md, /… \d+ more finding\(s\) in the `image-security-report` artifact/);
+});
+
+test("card parts: 🧾 SBOM + 🛡️ Vulnerability scan, collapsed, within CARD_MAX_CHARS, same counts", async () => {
+  const { CARD_MAX_CHARS } = await import("./report.ts");
+  const r = buildReport({ ...base, trivy: manyVulns(3000), scanner, threshold: "NONE", ignoreUnfixed: false, maxChars: CARD_MAX_CHARS });
+  assert.ok(r.card.sbom.startsWith("## 🧾 SBOM\n"));
+  assert.match(r.card.sbom, /\* Image: /);
+  assert.match(r.card.sbom, /<summary>Dependencies<\/summary>/);
+  assert.ok(!r.card.sbom.includes(":shield:"));
+  assert.ok(r.card.vulns.startsWith("## 🛡️ Vulnerability scan — :white_check_mark: pass\n"));
+  assert.match(r.card.vulns, /\|Severity\|Total\|Fixable\|Unfixed\|/);
+  assert.ok(!r.card.vulns.includes("<details open"));
+  assert.ok(!/^# /m.test(r.card.sbom + r.card.vulns), "no H1 inside the card sections");
+  assert.ok(r.card.sbom.length + r.card.vulns.length <= CARD_MAX_CHARS, `${r.card.sbom.length + r.card.vulns.length}`);
+  assert.ok(r.omitted > 0);
+});
+
+test("card parts: the Keeper block is demoted to ###", () => {
+  const r = buildReport({ ...full, threshold: "NONE", keeperUrl: "https://keeper.example" });
+  assert.match(r.card.vulns, /^### :link: Artifact Keeper$/m);
+  assert.match(r.md, /^## :link: Artifact Keeper$/m); // the run summary / timeline comment is unchanged
+});
+
+test("PR comment, card layout: writes the sbom + vulnerability-scan sections only; timeline marker untouched", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fakeGithub } = await import("../pr-card/fake-github.ts");
+  const { parseSections, upsertCardSections } = await import("../pr-card/card.ts");
+  const { default: runComment } = await import("./comment.ts");
+  const dir = mkdtempSync(join(tmpdir(), "card-"));
+  const r = buildReport({ ...full, threshold: "NONE" });
+  writeFileSync(join(dir, "sbom.md"), r.card.sbom);
+  writeFileSync(join(dir, "vulns.md"), r.card.vulns);
+  const timeline = { id: 3, body: "<!-- image-security:ghcr.io/o/r/vote/pr/14 -->\nold", user: { type: "Bot" } };
+  const card = { id: 4, body: upsertCardSections(undefined, "vote", [["build-attestation", "## 🔏 Build attestation\n\nz"]]), user: { type: "Bot" } };
+  const g = fakeGithub([timeline, card]);
+  const env: Record<string, string> = { PR_COMMENT_LAYOUT: "card", IMAGE_SUFFIX: "vote", REPO: "ghcr.io/o/r/vote/pr/14", OUT_CARD_SBOM_MD: join(dir, "sbom.md"), OUT_CARD_VULNS_MD: join(dir, "vulns.md"), GITHUB_RUN_ID: "9" };
+  const saved: Record<string, string | undefined> = {};
+  for (const k of Object.keys(env)) { saved[k] = process.env[k]; process.env[k] = env[k]; }
+  try {
+    await runComment({ core: { info: () => {}, warning: () => {} }, github: g.github, context: { payload: { pull_request: { number: 14 } }, repo: { owner: "o", repo: "r" } } } as never);
+  } finally { for (const k of Object.keys(env)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+  assert.equal(g.comments.find((c) => c.id === 3)!.body, timeline.body);
+  const b = g.comments.find((c) => c.id === 4)!.body;
+  assert.deepEqual(parseSections(b).map((x) => x.name), ["sbom", "vulnerability-scan", "build-attestation"]);
+  assert.match(b, /\[Scan run\]\(https:\/\/github\.com\/o\/r\/actions\/runs\/9\)/);
 });

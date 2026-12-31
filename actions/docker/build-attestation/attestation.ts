@@ -210,6 +210,45 @@ export function packageUrl(image: string): string {
   return `https://github.com/orgs/${m[1]}/packages/container/package/${m[2].split("/").map(encodeURIComponent).join("%2F")}`;
 }
 
+/**
+ * The blob page of a workflow file named by a VERIFIED certificate URI (Build Config URI / Build Signer URI):
+ * `https://github.com/<owner>/<repo>/.github/workflows/<file>@<ref>` →
+ * `https://github.com/<owner>/<repo>/blob/<ref>/.github/workflows/<file>`, with
+ *   `refs/heads/x` → `x`, `refs/tags/v` → `v`, a 40-hex sha → the sha,
+ *   `refs/pull/N/merge` → `sha` (a merge ref is ephemeral: the caller passes the certificate's source digest).
+ * `sha` (optional, 40-hex) wins over the ref whenever it is given AND the URI's repository is `shaRepository`
+ * (the repository the digest belongs to). Anything that does not match the strict pattern → "" (shown as plain text).
+ */
+export function workflowFileUrl(uri: string, sha = "", shaRepository = ""): string {
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/(\.github\/workflows\/[A-Za-z0-9_.-]{1,200}\.ya?ml)@([A-Za-z0-9_./-]{1,255})$/.exec(uri || "");
+  if (!m) return "";
+  const [, owner, repo, file, ref] = m;
+  if (repo === "." || repo === ".." || file.split("/").some((p) => p === "." || p === "..")) return "";
+  const shaOk = /^[0-9a-f]{40}$/.test(sha) && `${owner}/${repo}`.toLowerCase() === (shaRepository || "").toLowerCase();
+  const enc = (r: string) => r.split("/").map(encodeURIComponent).join("/");
+  const safeRef = (r: string) => !!r && r.split("/").every((p) => p !== "" && p !== "." && p !== "..");
+  let at = "";
+  if (shaOk) at = sha;
+  else if (/^[0-9a-f]{40}$/.test(ref)) at = ref;
+  else if (ref.startsWith("refs/heads/") && safeRef(ref.slice(11))) at = enc(ref.slice(11));
+  else if (ref.startsWith("refs/tags/") && safeRef(ref.slice(10))) at = enc(ref.slice(10));
+  if (!at) return ""; // refs/pull/N/merge without a sha, or any other shape
+  return `https://github.com/${owner}/${repo}/blob/${at}/${file}`;
+}
+
+/** `[`uri`](blob url)` when the URI builds a link, else the plain escaped code span of today. */
+function workflowCell(uri: string, sha: string, shaRepository: string): string {
+  const url = workflowFileUrl(uri, sha, shaRepository);
+  const label = code(uri, 300);
+  return url && label.startsWith("`") ? `[${label}](${url})` : label;
+}
+
+/** owner/repo of a `https://github.com/<owner>/<repo>` URI, else "". */
+function repoOfUri(uri: string): string {
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)$/.exec(uri || "");
+  return m ? m[1] : "";
+}
+
 /** An attestation page URL from the build step, accepted only as https://github.com/<owner>/<repo>/attestations/<id>. */
 export function attestationUrl(raw: string, repository: string): string {
   const u = (raw || "").trim();
@@ -250,6 +289,9 @@ export interface SectionResult {
   md: string; level: Level; reason: string;
   attestationUrls: Array<{ kind: string; url: string }>;
   rekorLogIndexes: Array<{ kind: string; logIndex: string; log: "public" | "private" }>;
+  /** `pr-comment-layout: card`: the section as `## 🔏 Build attestation…` without the stamp, and the stamp on its own
+   *  (`## 🔏 Planeo deploy stamp…`, "" when no stamp job ran) */
+  card: { attestation: string; stamp: string };
 }
 
 export const NOT_ATTESTED_BY_SWITCH = "❕ not attested — attest-pull-requests: false";
@@ -296,8 +338,14 @@ export function buildSection(i: SectionInput): SectionResult {
     const san = cert?.subjectAlternativeName ? code(cert.subjectAlternativeName, 300) : "not in cosign's JSON output";
     w(`| Certificate identity | ${san}${id ? ` — cosign enforced identity ${code(id.regexp, 300)}, issuer ${code(id.issuer, 120)}` : ""} |`);
   }
-  w(`| Workflow file @ ref | ${cert?.buildConfigURI ? `${code(cert.buildConfigURI, 300)}` : NA} |`);
-  w(`| Build signer | ${cert?.buildSignerURI ? `${code(cert.buildSignerURI, 300)}${cert.buildSignerDigest ? ` @ ${code(cert.buildSignerDigest, 64)}` : ""}` : NA} |`);
+  // links only from the verified certificate: the config file at the source commit when the ref is a PR merge ref
+  // (ephemeral) — the digest belongs to the source repository —, the signer file at its own digest
+  const cfgRef = (cert?.buildConfigURI || "").split("@").pop() || "";
+  const cfgSha = /^refs\/pull\/\d+\/merge$/.test(cfgRef) ? sha : "";
+  const signerUriRepo = /^https:\/\/github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/\.github\//.exec(cert?.buildSignerURI || "")?.[1] || "";
+  const signerSha = /^[0-9a-f]{40}$/.test(cert?.buildSignerDigest || "") ? cert!.buildSignerDigest! : "";
+  w(`| Workflow file @ ref | ${cert?.buildConfigURI ? workflowCell(cert.buildConfigURI, cfgSha, repoOfUri(cert.sourceRepositoryURI || "")) : NA} |`);
+  w(`| Build signer | ${cert?.buildSignerURI ? `${workflowCell(cert.buildSignerURI, signerSha, signerUriRepo)}${cert.buildSignerDigest ? ` @ ${code(cert.buildSignerDigest, 64)}` : ""}` : NA} |`);
   w(`| Trigger | ${cert?.buildTrigger ? `${code(cert.buildTrigger, 60)}` : NA} |`);
   w(`| Runner environment | ${cert?.runnerEnvironment ? `${code(cert.runnerEnvironment, 60)}` : NA} |`);
   w(`| Run | ${cert?.runInvocationURI ? linkOr(cert.runInvocationURI, cert.runInvocationURI, `${code(cert.runInvocationURI, 300)}`) : NA} |`);
@@ -330,7 +378,9 @@ export function buildSection(i: SectionInput): SectionResult {
   }
   w();
 
+  let stampFrom = -1, stampTo = -1;
   if (i.stamp?.ran) {
+    stampFrom = md.length;
     const s = i.stamp;
     const r = stampLedger(s);
     if (s.stamped) note("deploy-stamp", r);
@@ -339,6 +389,7 @@ export function buildSection(i: SectionInput): SectionResult {
     w(`* Public ledger record: ${s.stamped ? r.text : "—"}`);
     w("* Not a certificate: the stamp does not change the detected level.");
     w();
+    stampTo = md.length;
   }
 
   w("### How to verify it yourself"); w();
@@ -362,7 +413,15 @@ export function buildSection(i: SectionInput): SectionResult {
   else w("Nothing to verify for this digest.");
   w();
 
-  return { md: md.join("\n").replace(/\n+$/, "") + "\n", level: lv.level, reason: lv.reason, attestationUrls, rekorLogIndexes };
+  const tidy = (l: string[]) => l.join("\n").replace(/\n+$/, "") + "\n";
+  const rest = stampFrom >= 0 ? [...md.slice(0, stampFrom), ...md.slice(stampTo)] : [...md];
+  rest[0] = `#${rest[0]}`; // # 🔏 Build attestation… → ## (a section of the card)
+  const stampLines = stampFrom >= 0 ? md.slice(stampFrom, stampTo) : [];
+  if (stampLines.length) stampLines[0] = stampLines[0].replace(/^### /, "## ");
+  return {
+    md: tidy(md), level: lv.level, reason: lv.reason, attestationUrls, rekorLogIndexes,
+    card: { attestation: tidy(rest), stamp: stampLines.length ? tidy(stampLines) : "" },
+  };
 }
 
 /** Replace (or append) the `<!-- build-attestation:start -->…end -->` block inside a sticky comment body. */

@@ -56,6 +56,7 @@ Always reference `@main` — this is an internal, org-owned workflow repo, so ca
 | `slsa-build-level` | `"2"` | The DECLARED SLSA Build level (1, 2 or 3). The [🔏 Build attestation](#-build-attestation) report prints it next to the level it detects and says so when they differ |
 | `slsa-signer-workflow` | `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml` | Reusable workflow identity used to verify artifact attestations with `gh attestation verify` (and the cosign keyless identity) |
 | `attest-pull-requests` | `true` | PR builds are attested too (provenance + SBOM, or the cosign path) and the report verifies them. `false` skips every attestation step of `pr-build`; the report on a PR then says `❕ not attested — attest-pull-requests: false` and never fails. Merge and release builds are attested either way. See [PR attestation costs seconds](#pr-attestation-costs-seconds-not-minutes) |
+| `pr-comment-layout` | `timeline` | How the PR comments look — see [PR comment layout](#pr-comment-layout-timeline-or-card). `timeline` (today): separate sticky comments. `card`: ONE sticky comment per image with every section in a fixed order. Passed to the embedded scan; a caller that runs `docker-image-security.yaml` / `docker-scan-attest.yaml` as its own job passes the same `pr-comment-layout` and `image-name-suffix` there |
 | `trusted-signer-workflows` | `ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml` | Allow-list (comma/newline) of reusable workflows whose Build Signer URI can make the **detected** level L3 |
 
 Use `secrets: inherit` in the caller (as in the example above) rather than declaring individual secrets — this workflow reads whatever registry/signing secrets it needs from the caller's own repo/environment secrets at the names it expects.
@@ -103,7 +104,7 @@ goes red there (shift-left). An empty `image_ref` (closed PR) is handled by the 
 - **🗑️ pr-delete** — deletes the preview PACKAGE `<repo>[/<image-name-suffix>]/pr/<PR-number>` when the PR closes (merged or not). Each PR image is its own GHCR package, not a tag. It uses the caller repo's `GITHUB_TOKEN` (the one `pr-build` pushed with, so the repo has Admin on the package); the caller must grant `packages: write`. No secret to set. A 404 is accepted only as "this PR pushed no image"; any other status (e.g. 403: grant the repo Admin on the package) fails the job. Before 2026-11-15 the job ignored `image-name-suffix`, deleted a package that never existed, and passed green. Pre-existing leftovers are pruned by the owner script, not CI (GitHub App tokens and `GITHUB_TOKEN` cannot list org packages).
 - **🧱 ref-build** — builds on every push to the default branch (floating `:main` + immutable `:main-<sha7>` tags).
 - **🏷️ release** — builds and publishes a release on a `v*` tag push, optionally mirroring to Docker Hub.
-- **📝 github-release** — updates the GitHub Release notes with the verified image/digest/attestation details.
+- **📝 github-release** — finds the tag's GitHub Release (drafts included) or creates a draft; the `🛡️ slsa` job then adds the verified image/digest/attestation section and publishes it. Several caller workflows on one tag (one per image of a monorepo) share ONE release: the job reuses an existing draft, and when two runs create drafts at the same moment the lowest id is kept and each run deletes only its own duplicate (never a published release). Each image writes its own section (`<!-- slsa-report:<image-name-suffix>:start/end -->`, sorted by suffix; a repository without `image-name-suffix` keeps the single `<!-- slsa-report:start/end -->` pair, unchanged) — before, every image's run replaced the previous image's section. TypeScript: [`actions/docker/release`](../../actions/docker/release/release.ts).
 - **🛡️ slsa** (job id `slsa-report`) — the [🔏 Build attestation](#-build-attestation) report ([`actions/docker/build-attestation`](../../actions/docker/build-attestation/README.md), TypeScript; it replaced the deprecated bash action `ohanalabs-ai/actions/docker/slsa-report@main`). Runs for PR, ref and release builds, re-verifies the digest itself and reports which mechanism attested it. Outcomes (unchanged): ✅ **verified** (`github` or `cosign`) · ❕ **not attested — informational** (`attestation-mode: none`, a private repo on the GitHub-only path, a fork PR) · ❌ **verification failed** (an attestation was expected but does not verify — the only red case). Job outputs: `level`, `status`, `verified`.
 - **🧾 slsa-attester** — not a job of this workflow: a separate reusable (`slsa-attester.yaml`), see below.
 
@@ -120,7 +121,10 @@ attestation pages (provenance and SBOM — from `actions/attest-build-provenance
 the public-ledger record (`https://search.sigstore.dev/?logIndex=<N>` only when the bundle's log id is the public-good
 Rekor; an unknown log prints the index and "private log — no public link"; no entry → "no transparency-log entry
 available"), the digest, image, commit, workflow file @ ref, build signer, trigger, runner environment, run and source
-visibility (all from the verified certificate), the Vault Transit deploy stamp when `scan: scan-attest` ran (its
+visibility (all from the verified certificate; "Workflow file @ ref" and "Build signer" link to the workflow file at that
+ref — `refs/heads/x` → `blob/x`, `refs/tags/v` → `blob/v`, a PR's ephemeral `refs/pull/N/merge` → `blob/<source commit>`,
+the signer → `blob/<signer digest>` — only when the certificate value matches the strict
+`https://github.com/<owner>/<repo>/.github/workflows/<file>@<ref>` shape; anything else stays plain text), the Vault Transit deploy stamp when `scan: scan-attest` ran (its
 `tlog-index`), and copy-paste verify commands (`gh attestation verify`, `cosign verify`, `rekor-cli get`).
 
 **Detected SLSA Build Level** — computed only from the verified certificate claims, never from the predicate:
@@ -156,8 +160,8 @@ Sample, rendered from the synthetic fixture `actions/docker/build-attestation/fi
 | Image | [ghcr.io/planeodev/docker-voting-app-example/result/pr/14](https://github.com/orgs/planeodev/packages/container/package/docker-voting-app-example%2Fresult%2Fpr%2F14) |
 | Digest | `sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e` |
 | Commit | [`562f687`](https://github.com/planeodev/docker-voting-app-example/commit/562f687c079a054d19904abbe939d451eecc6252) |
-| Workflow file @ ref | `https://github.com/planeodev/docker-voting-app-example/.github/workflows/docker-multiarch-cicd-result.yaml@refs/pull/14/merge` |
-| Build signer | `https://github.com/ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7` @ `fda4c411829a10e7a36b87cbe4452ea61f3293a7` |
+| Workflow file @ ref | [`https://github.com/planeodev/docker-voting-app-example/.github/workflows/docker-multiarch-cicd-result.yaml@refs/pull/14/merge`](https://github.com/planeodev/docker-voting-app-example/blob/562f687c079a054d19904abbe939d451eecc6252/.github/workflows/docker-multiarch-cicd-result.yaml) |
+| Build signer | [`https://github.com/ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7`](https://github.com/ohanalabs-ai/github-platform/blob/fda4c411829a10e7a36b87cbe4452ea61f3293a7/.github/workflows/docker-multiarch-cicd.yaml) @ `fda4c411829a10e7a36b87cbe4452ea61f3293a7` |
 | Trigger | `pull_request` |
 | Runner environment | `github-hosted` |
 | Run | [https://github.com/planeodev/docker-voting-app-example/actions/runs/52752025810/attempts/1](https://github.com/planeodev/docker-voting-app-example/actions/runs/52752025810/attempts/1) |
@@ -228,6 +232,82 @@ In practice:
 - It writes `provenance.intoto.json` on its runner only. The file is **not** uploaded, because that would be a second step and the attester refuses shared jobs. It is not attached to the image, and the 🔏 report does not verify it.
 - The **🔏 Build attestation** report's detected level comes from `actions/attest-build-provenance`. That action runs inside this reusable workflow, so its certificate's Build Signer is this workflow, distinct from the caller. That is GitHub's documented way to reach SLSA Build L3, and the attester is not needed for it.
 - `slsa-framework/slsa-verifier` is archived (2026-12); its successor is `slsa-framework/verifier`. The attester is v0.1.x. Not validated in a live run.
+
+## PR comment layout: `timeline` or `card`
+
+`pr-comment-layout` (on `docker-multiarch-cicd.yaml`, `docker-image-security.yaml` and `docker-scan-attest.yaml`) decides
+how the bot comments look on a PR. Writers: `pr-build` / `ref-build` (🐳 build metadata, `actions/docker/pr-card/meta.ts`),
+`🛡️ slsa` (🔏 Build attestation + deploy stamp, `actions/docker/build-attestation/run.ts`), `docker-image-security.yaml`
+(🧾 SBOM + 🛡️ vulnerabilities, `actions/docker/image-security/comment.ts`).
+
+**`timeline`** (default — what every PR shows today): one sticky comment per writer and image, with the existing markers,
+so open PRs keep updating the same comments.
+
+```text
+🤖 <!-- docker-meta: vote -->                         ## Docker image metadata — ghcr.io/…/vote/pr/14:b26cbd7  (+ # 🔏 Build attestation)
+🤖 <!-- image-security:ghcr.io/…/vote/pr/14 -->      # :jigsaw: SBOM Report … ## :shield: Vulnerabilities …
+🤖 <!-- docker-meta: result -->                       …
+```
+
+**`card`**: ONE sticky comment per image, marker `<!-- pr-card[: <image-name-suffix>] -->`, its sections always in this
+order — whichever job finishes first:
+
+```markdown
+<!-- pr-card: vote -->
+# 📋 CI report — `vote`
+
+<!-- section:build -->
+## 🐳 Build — PR build · `ghcr.io/planeodev/docker-voting-app-example/vote/pr/14:b26cbd7`
+| Property | Value |  … Image · Digest · Run, then Tags (and Labels, collapsed)
+<!-- /section:build -->
+
+<!-- section:sbom -->
+## 🧾 SBOM
+* Image / Revision / Digest / SBOM / Scanner, then the collapsed Dependencies table
+<!-- /section:sbom -->
+
+<!-- section:vulnerability-scan -->
+## 🛡️ Vulnerability scan — ✅ pass
+* Policy / Gate, the Severity | Total | Fixable | Unfixed table, Top fixes,
+  then one CLOSED <details> per severity: "CRITICAL — 9 finding(s)", "HIGH — 178 finding(s)", …
+<!-- /section:vulnerability-scan -->
+
+<!-- section:build-attestation -->
+## 🔏 Build attestation — PR build · `feature/vote`
+<!-- /section:build-attestation -->
+
+<!-- section:deploy-stamp -->
+## 🔏 Planeo deploy stamp (Vault Transit)        ← only when scan: scan-attest ran
+<!-- /section:deploy-stamp -->
+```
+
+Each writer replaces ONLY its own `<!-- section:<name> -->` block and keeps the others byte for byte. GitHub has no ETag on
+issue comments, so a writer re-reads the comment right before its update (and starts over when it changed), re-reads it
+after the update (and rewrites when its section is gone), and when two writers create the card at the same moment the
+lower comment id wins and the other is deleted and merged into it. Residual race: a writer that reads between another
+writer's pre-update check and its update can still drop that section once; it reappears with that job's retry or the
+next run. The card stays under GitHub's 65 536-character limit: the scan sections get a smaller budget (fewer finding
+rows; the rest is counted and stays in the artifact) and an oversized section is replaced by a pointer to the run summary.
+The run summaries are the same in both layouts.
+
+A caller that runs the scan as its own job passes the layout AND the build's suffix there, so the scan lands in the same card:
+
+```yaml
+  docker:
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@main
+    with:
+      image-name-suffix: vote
+      pr-comment-layout: card
+  scan:
+    needs: docker
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-image-security.yaml@main
+    with:
+      image: ${{ needs.docker.outputs.image_ref }}
+      image-name-suffix: vote
+      pr-comment-layout: card
+```
+
+Switching an open PR from `timeline` to `card` leaves its old comments in place (they stop updating); the card appears next to them.
 
 ## Prerequisites for a calling repo
 

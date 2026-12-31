@@ -85,6 +85,16 @@ on:
         description: Sticky scan comment on pull_request runs.
         type: boolean
         default: true
+      pr-comment-layout:
+        description: >-
+          timeline (default — today's separate scan comment) | card (the 🧾 SBOM + 🛡️ Vulnerability scan sections of
+          the image's ONE card comment). Pass the same value as the build's docker-multiarch-cicd `pr-comment-layout`.
+        type: string
+        default: timeline
+      image-name-suffix:
+        description: The build's `image-name-suffix` — the key of the image's card comment (card layout only).
+        type: string
+        default: ""
       keeper-url:
         description: "Optional Artifact Keeper web URL (https only): the scan report gains links into Keeper (see docker-image-security.yaml)."
         type: string
@@ -197,6 +207,8 @@ jobs:
       severity-threshold: ${{ inputs.severity-threshold }}
       ignore-unfixed: ${{ inputs.ignore-unfixed }}
       add-pr-comment: ${{ inputs.add-pr-comment }}
+      pr-comment-layout: ${{ inputs.pr-comment-layout }}
+      image-name-suffix: ${{ inputs.image-name-suffix }}
       keeper-url: ${{ inputs.keeper-url }}
       keeper-repository: ${{ inputs.keeper-repository }}
 

@@ -12,9 +12,11 @@ import { fileURLToPath } from "node:url";
 import {
   buildLabel, buildSection, classifyLevel, fenced, NOT_ATTESTED_BY_SWITCH, markerFor, packageUrl, parseCosignVerify, parseGhVerify, parseTrustedSigners,
   rekorFromEntry, shellCommand, shQuote, stampLedger, upsertSection, attestationUrl, CAVEAT,
-  DEFAULT_TRUSTED_SIGNERS, SECTION_START, SECTION_END, type Cert, type SectionInput,
+  DEFAULT_TRUSTED_SIGNERS, SECTION_START, SECTION_END, workflowFileUrl, type Cert, type SectionInput,
 } from "./attestation.ts";
 import runReport, { pickTarget, selectMergedPr } from "./run.ts";
+import { fakeGithub } from "../pr-card/fake-github.ts";
+import { parseSections, upsertCardSections } from "../pr-card/card.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = JSON.parse(readFileSync(join(HERE, "fixtures/gh-attestation-verify.synthetic.json"), "utf8"));
@@ -276,7 +278,7 @@ function harness(o: { ghExit?: number; event?: string; head?: string; ref?: stri
   };
   return { out, summary, calls, writes, logs, assocCalls, failed: () => failed, ctx: { core, exec, github, context } };
 }
-const ENV_KEYS = ["NEEDS", "ATTEST_MODE", "PUSH_ATTESTATIONS", "SIGNER_WORKFLOW", "TRUSTED_SIGNERS", "DECLARED_LEVEL", "FAIL_ON_UNVERIFIED", "SCAN_MODE", "TLOG", "REKOR_URL", "PUBLIC_KEY", "PR_IMAGE_SUFFIX", "ATTEST_PULL_REQUESTS", "COMMENT_ON_PR", "VERIFY_RETRIES", "VERIFY_RETRY_SECONDS"];
+const ENV_KEYS = ["NEEDS", "ATTEST_MODE", "PUSH_ATTESTATIONS", "SIGNER_WORKFLOW", "TRUSTED_SIGNERS", "DECLARED_LEVEL", "FAIL_ON_UNVERIFIED", "SCAN_MODE", "TLOG", "REKOR_URL", "PUBLIC_KEY", "PR_IMAGE_SUFFIX", "ATTEST_PULL_REQUESTS", "COMMENT_ON_PR", "VERIFY_RETRIES", "VERIFY_RETRY_SECONDS", "PR_COMMENT_LAYOUT"];
 async function withEnv(vars: Record<string, string>, fn: () => Promise<void>) {
   const saved: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
@@ -511,4 +513,105 @@ test("cosign fixture (real, NEW bundle format — what cosign v3 writes): no cla
   assert.match(s.md, /log index not in cosign's JSON output \(new Sigstore bundle format\)/);
   assert.match(s.md, /\| Build signer \| _not available — not in cosign's JSON output_ \|/);
   assert.doesNotMatch(s.md, /search\.sigstore\.dev/);
+});
+
+// ── "Workflow file @ ref" / "Build signer" links (owner ask 2026-12-31) ──────────────────────────────────────────
+const W = "https://github.com/planeodev/docker-voting-app-example/.github/workflows/docker-multiarch-cicd-vote.yaml";
+const SHA40 = "71742d181fa5cd777db026bf55d3584f7a8a4315";
+
+test("workflowFileUrl: branch, tag, sha and PR merge refs", () => {
+  const blob = "https://github.com/planeodev/docker-voting-app-example/blob";
+  assert.equal(workflowFileUrl(`${W}@refs/heads/main`), `${blob}/main/.github/workflows/docker-multiarch-cicd-vote.yaml`);
+  assert.equal(workflowFileUrl(`${W}@refs/heads/feat/x-1.2`), `${blob}/feat/x-1.2/.github/workflows/docker-multiarch-cicd-vote.yaml`);
+  assert.equal(workflowFileUrl(`${W}@refs/tags/v1.2.3`), `${blob}/v1.2.3/.github/workflows/docker-multiarch-cicd-vote.yaml`);
+  assert.equal(workflowFileUrl(`${W}@${SHA40}`), `${blob}/${SHA40}/.github/workflows/docker-multiarch-cicd-vote.yaml`);
+  // a merge ref is ephemeral: only with the source commit of the same repository
+  assert.equal(workflowFileUrl(`${W}@refs/pull/14/merge`), "");
+  assert.equal(workflowFileUrl(`${W}@refs/pull/14/merge`, SHA40, "planeodev/docker-voting-app-example"), `${blob}/${SHA40}/.github/workflows/docker-multiarch-cicd-vote.yaml`);
+  assert.equal(workflowFileUrl(`${W}@refs/pull/14/merge`, SHA40, "someone/else"), "", "a digest of another repository is not used");
+  assert.equal(workflowFileUrl(`${W}@refs/pull/14/merge`, "abc", "planeodev/docker-voting-app-example"), "", "not a 40-hex sha");
+  assert.equal(
+    workflowFileUrl(`https://github.com/ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@${SHA40}`),
+    `https://github.com/ohanalabs-ai/github-platform/blob/${SHA40}/.github/workflows/docker-multiarch-cicd.yaml`);
+});
+
+test("workflowFileUrl: hostile / unknown shapes stay plain text", () => {
+  const bad = [
+    "", "not a url", `http://github.com/a/b/.github/workflows/c.yaml@refs/heads/main`,
+    `https://github.com.evil.example/a/b/.github/workflows/c.yaml@refs/heads/main`,
+    `https://evil.example/a/b/.github/workflows/c.yaml@refs/heads/main`,
+    `https://user:pw@github.com/a/b/.github/workflows/c.yaml@refs/heads/main`,
+    `https://github.com/a/b/.github/workflows/c.yaml`,                       // no ref
+    `https://github.com/a/b/.github/workflows/c.yaml@refs/heads/`,           // empty branch
+    `https://github.com/a/b/.github/workflows/c.yaml@refs/heads/../../x`,    // traversal
+    `https://github.com/a/../.github/workflows/c.yaml@refs/heads/main`,
+    `https://github.com/a/b/.github/workflows/../../x.yaml@refs/heads/main`,
+    `https://github.com/a/b/.github/workflows/c.txt@refs/heads/main`,        // not a workflow file
+    `https://github.com/a/b/src/c.yaml@refs/heads/main`,                     // not under .github/workflows
+    `https://github.com/a/b/.github/workflows/c.yaml@refs/heads/x)](javascript:alert(1))`,
+    `https://github.com/a/b/.github/workflows/c.yaml@refs/heads/x y`,
+    `https://github.com/a/b/.github/workflows/c.yaml@refs/heads/x\n](javascript:alert(1))`,
+    `https://github.com/a/b/.github/workflows/c.yaml@refs/heads/x|\`y\``,
+    `https://github.com/a/b/.github/workflows/c.yaml@refs/remotes/origin/main`, // unknown ref kind
+    `https://github.com/a/b/.github/workflows/c.yaml@refs/pull/1/head`,
+    `https://github.com/a/b/.github/workflows/c.yaml@main`,                  // bare name, not a ref or sha
+    ` ${W}@refs/heads/main`, `${W}@refs/heads/main `,
+  ];
+  for (const u of bad) assert.equal(workflowFileUrl(u, SHA40, "x/y"), "", JSON.stringify(u));
+});
+
+test("report: Workflow file @ ref and Build signer are links built from the verified certificate", () => {
+  const r = buildSection(base());
+  // fixture: PR build — config ref refs/pull/14/merge → the source commit
+  assert.match(r.md, new RegExp(`\\| Workflow file @ ref \\| \\[\`https://github\\.com/planeodev/docker-voting-app-example/\\.github/workflows/docker-multiarch-cicd-result\\.yaml@refs/pull/14/merge\`\\]\\(https://github\\.com/planeodev/docker-voting-app-example/blob/562f687c079a054d19904abbe939d451eecc6252/\\.github/workflows/docker-multiarch-cicd-result\\.yaml\\) \\|`));
+  assert.match(r.md, /\| Build signer \| \[`https:\/\/github\.com\/ohanalabs-ai\/github-platform\/\.github\/workflows\/docker-multiarch-cicd\.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7`\]\(https:\/\/github\.com\/ohanalabs-ai\/github-platform\/blob\/fda4c411829a10e7a36b87cbe4452ea61f3293a7\/\.github\/workflows\/docker-multiarch-cicd\.yaml\) @ `fda4c411829a10e7a36b87cbe4452ea61f3293a7` \|/);
+  // merge build: refs/heads/main → main
+  const merge = buildSection(base({ provenance: { ...PROV, cert: { ...PROV.cert, buildConfigURI: `${W}@refs/heads/main` } } }));
+  assert.match(merge.md, /\| Workflow file @ ref \| \[`[^`]+@refs\/heads\/main`\]\(https:\/\/github\.com\/planeodev\/docker-voting-app-example\/blob\/main\/\.github\/workflows\/docker-multiarch-cicd-vote\.yaml\) \|/);
+  // signer with a non-hex digest: the URI's own sha ref is still used; a hostile signer stays plain text
+  const odd = buildSection(base({ provenance: { ...PROV, cert: { ...PROV.cert, buildSignerURI: "https://github.com/a/b/.github/workflows/c.yaml@refs/heads/x)](javascript:alert(1))", buildSignerDigest: "zz" } } }));
+  const line = odd.md.split("\n").find((l) => l.startsWith("| Build signer"))!;
+  assert.doesNotMatch(line, /(^|[^\\])\]\(/, "no unescaped link");
+  assert.doesNotMatch(line, /\/blob\//);
+  assert.match(line, /^\| Build signer \| `https:\/\/github\.com\/a\/b\/\.github\/workflows\/c\.yaml@refs\/heads\/x\)\\\]\(javascript:alert\(1\)\)` @ `zz` \|$/);
+  // PR merge ref whose source repository differs from the config URI's repository → plain text
+  const other = buildSection(base({ provenance: { ...PROV, cert: { ...PROV.cert, sourceRepositoryURI: "https://github.com/someone/else" } } }));
+  assert.match(other.md, /\| Workflow file @ ref \| `https:\/\/github\.com\/planeodev\/docker-voting-app-example\/\.github\/workflows\/docker-multiarch-cicd-result\.yaml@refs\/pull\/14\/merge` \|/);
+  // no verified certificate → no links at all
+  const none = buildSection(base({ status: "not-attested", provenance: undefined, sbom: undefined }));
+  assert.doesNotMatch(none.md, /\/blob\//);
+});
+
+// ── pr-comment-layout: card ─────────────────────────────────────────────────────────────────────────────────────
+test("card: the 🔏 section and the deploy stamp go to their own card sections; timeline comment untouched", async () => {
+  const needs = JSON.stringify({
+    "pr-build": { result: "skipped", outputs: {} },
+    "ref-build": { result: "success", outputs: { image_subject: SUBJECT, comment_enabled: "true", pr_number: "14", image_suffix: "result" } },
+    "scan-attest": { result: "success", outputs: { stamped: "true", "tlog-index": "99" } },
+  });
+  const meta = { id: 5, body: "<!-- docker-meta: result -->\n## Docker image metadata", user: { type: "Bot" } };
+  const card = { id: 6, body: upsertCardSections(undefined, "result", [["build", "## 🐳 Build\n\nx"], ["sbom", "## 🧾 SBOM\n\ny"]]), user: { type: "Bot" } };
+  const g = fakeGithub([meta, card]);
+  const h = harness({ event: "pull_request" });
+  (h.ctx as { github: unknown }).github = g.github;
+  await withEnv({ ...RUN_ENV, NEEDS: needs, SCAN_MODE: "scan-attest", TLOG: "public", PR_COMMENT_LAYOUT: "card", VERIFY_RETRY_SECONDS: "0" }, () => runReport(h.ctx as never));
+  assert.equal(h.failed(), "");
+  assert.equal(g.comments.find((c) => c.id === 5)!.body, meta.body);
+  const b = g.comments.find((c) => c.id === 6)!.body;
+  assert.deepEqual(parseSections(b).map((x) => x.name), ["build", "sbom", "build-attestation", "deploy-stamp"]);
+  assert.match(b, /<!-- section:build-attestation -->\n## 🔏 Build attestation — merge build/);
+  assert.match(b, /<!-- section:deploy-stamp -->\n## 🔏 Planeo deploy stamp \(Vault Transit\)/);
+  const att = parseSections(b).find((x) => x.name === "build-attestation")!.text;
+  assert.doesNotMatch(att, /Planeo deploy stamp/);
+  assert.doesNotMatch(att, /^# /m);
+  // the run summary / outputs keep the full timeline section
+  assert.match(h.out.markdown, /^# 🔏 Build attestation/);
+  assert.match(h.out.markdown, /### 🔏 Planeo deploy stamp/);
+});
+
+test("card: buildSection().card without a stamp has no stamp part", () => {
+  const r = buildSection(base());
+  assert.equal(r.card.stamp, "");
+  assert.ok(r.card.attestation.startsWith("## 🔏 Build attestation"));
+  assert.equal(r.card.attestation.replace(/^#/, ""), r.md);
 });
