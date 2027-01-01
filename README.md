@@ -23,7 +23,7 @@ Each reusable workflow has its own usage doc under `products/`:
 
 ## Authoring rule
 
-How actions, products and callers divide the work (from the PR 94 review, 2026-12-25):
+How actions, products and callers divide the work (from the PR 94 review, 2026-12-25) — the full specification, binding for every contribution, is [CONTRIBUTING.md](CONTRIBUTING.md): **no network joins, no credential fetches and no `concurrency` inside a reusable workflow or action**; the client job joins, fetches and schedules, then passes a URL and a token):
 
 1. **Capability actions** (`actions/<category>/<name>`) take only their own inputs — a URL, a token, files — and assume
    what they talk to is reachable. They never join a network or read a secret store. Example:

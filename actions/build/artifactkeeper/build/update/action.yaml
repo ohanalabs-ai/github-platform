@@ -1,0 +1,76 @@
+# 🧾 artifactkeeper build update — set a recorded build's status:
+# `ak builds update <id> --status pending|running|success|failed|cancelled --finished-at <RFC 3339>`.
+# An empty finished-at is "now" for a final status (success, failed, cancelled). Logic: ../lib/record.ts; `ak` through
+# the capability (../../install.ts, ../../run.ts). See README.md.
+name: 🧾 artifactkeeper build update
+description: "Set an Artifact Keeper build's status and finish time (ak builds update)"
+inputs:
+  url:
+    description: "The Keeper instance URL (https), e.g. https://keeper.example.com"
+    required: true
+  token:
+    description: "A Keeper API token of the build's creator (or an admin), write:artifacts scope. Masked; never on argv"
+    required: true
+  build-id:
+    description: "The build id (build/create's build-id output)"
+    required: true
+  status:
+    description: "pending | running | success | failed | cancelled"
+    required: true
+  finished-at:
+    description: "RFC 3339 finish time. Empty → now for success / failed / cancelled, none for pending / running"
+    required: false
+    default: ""
+  ak-version:
+    description: "The ak release; must be pinned in ../../install.ts"
+    required: false
+    default: "1.12.0"
+  install:
+    description: "false → ak is already on PATH (an earlier step of this job installed it)"
+    required: false
+    default: "true"
+outputs:
+  status:
+    description: "The status sent"
+    value: ${{ steps.prep.outputs.status }}
+  output-file:
+    description: "The file holding ak's JSON output"
+    value: ${{ steps.run.outputs.output-file }}
+runs:
+  using: composite
+  steps:
+    - name: 🧮 validate inputs → ak builds update arguments
+      id: prep
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        BUILD_ID: ${{ inputs.build-id }}
+        STATUS: ${{ inputs.status }}
+        FINISHED_AT: ${{ inputs.finished-at }}
+      with:
+        script: |
+          const { prepareUpdate } = await import(`${process.env.LIB}/record.ts`);
+          await prepareUpdate({ core, exec, github, context });
+    - name: ⬇️ install ak ${{ inputs.ak-version }} (sha256-pinned)
+      if: inputs.install == 'true'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_VERSION: ${{ inputs.ak-version }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/install.ts`);
+          await run({ core, exec, github, context });
+    - name: 🏁 ak builds update
+      id: run
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_URL: ${{ inputs.url }}
+        AK_TOKEN_IN: ${{ inputs.token }}
+        AK_ARGS: ${{ steps.prep.outputs.args }}
+        AK_FORMAT_IN: json
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });

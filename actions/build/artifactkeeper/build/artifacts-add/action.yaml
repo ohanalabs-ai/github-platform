@@ -1,0 +1,73 @@
+# 🧾 artifactkeeper build artifacts-add — attach artifacts to a recorded build:
+# `ak builds add-artifacts <id> --artifact name:path:sha256:size_bytes[:module]` (repeatable).
+# The sha256 is 64 hex characters with no `sha256:` prefix (validated). Logic: ../lib/record.ts; `ak` through the
+# capability (../../install.ts, ../../run.ts). See README.md.
+name: 🧾 artifactkeeper build artifacts-add
+description: "Attach artifacts (name:path:sha256:size_bytes[:module]) to an Artifact Keeper build (ak builds add-artifacts)"
+inputs:
+  url:
+    description: "The Keeper instance URL (https), e.g. https://keeper.example.com"
+    required: true
+  token:
+    description: "A Keeper API token of the build's creator (or an admin), write:artifacts scope. Masked; never on argv"
+    required: true
+  build-id:
+    description: "The build id (build/create's build-id output)"
+    required: true
+  artifacts:
+    description: >-
+      The artifacts: a JSON array of spec strings or {name, path, sha256, size_bytes, module} objects, or one
+      name:path:sha256:size_bytes[:module] spec per line. No field may contain ':'; at most 200 per call
+    required: true
+  ak-version:
+    description: "The ak release; must be pinned in ../../install.ts"
+    required: false
+    default: "1.12.0"
+  install:
+    description: "false → ak is already on PATH (an earlier step of this job installed it)"
+    required: false
+    default: "true"
+outputs:
+  count:
+    description: "How many artifacts were sent"
+    value: ${{ steps.prep.outputs.count }}
+  output-file:
+    description: "The file holding ak's JSON output"
+    value: ${{ steps.run.outputs.output-file }}
+runs:
+  using: composite
+  steps:
+    - name: 🧮 validate artifacts → ak builds add-artifacts arguments
+      id: prep
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        BUILD_ID: ${{ inputs.build-id }}
+        ARTIFACTS: ${{ inputs.artifacts }}
+      with:
+        script: |
+          const { prepareArtifacts } = await import(`${process.env.LIB}/record.ts`);
+          await prepareArtifacts({ core, exec, github, context });
+    - name: ⬇️ install ak ${{ inputs.ak-version }} (sha256-pinned)
+      if: inputs.install == 'true'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_VERSION: ${{ inputs.ak-version }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/install.ts`);
+          await run({ core, exec, github, context });
+    - name: 📎 ak builds add-artifacts
+      id: run
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_URL: ${{ inputs.url }}
+        AK_TOKEN_IN: ${{ inputs.token }}
+        AK_ARGS: ${{ steps.prep.outputs.args }}
+        AK_FORMAT_IN: json
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });

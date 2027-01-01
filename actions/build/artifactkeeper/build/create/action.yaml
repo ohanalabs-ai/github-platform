@@ -1,0 +1,116 @@
+# 🧾 artifactkeeper build create — record a build in Artifact Keeper: `ak builds create <name> --number … --metadata …`.
+# Output: the new build's id (for build/artifacts-add and build/update). Validation and the argument array:
+# ../lib/record.ts; `ak` is installed and run by the capability (../../install.ts, ../../run.ts), so the token reaches
+# `ak` through AK_TOKEN only (masked, never on argv). See README.md.
+name: 🧾 artifactkeeper build create
+description: "Record a build in Artifact Keeper (ak builds create) and output its id"
+inputs:
+  url:
+    description: "The Keeper instance URL (https), e.g. https://keeper.example.com"
+    required: true
+  token:
+    description: "A Keeper API token with the write:artifacts scope. Masked; never printed or put on argv"
+    required: true
+  name:
+    description: "The build name (positional NAME), e.g. <owner>/<repo>/<workflow>"
+    required: true
+  number:
+    description: "The build number: Keeper stores an i32, so pass github.run_number, NEVER github.run_id (it overflows)"
+    required: true
+  agent:
+    description: "--agent: the build agent or runner"
+    required: false
+    default: ""
+  started-at:
+    description: "--started-at: RFC 3339 start time. Empty → the server's now"
+    required: false
+    default: ""
+  vcs-url:
+    description: "--vcs-url: the https repository URL (no credentials)"
+    required: false
+    default: ""
+  vcs-revision:
+    description: "--vcs-revision: the commit SHA"
+    required: false
+    default: ""
+  vcs-branch:
+    description: "--vcs-branch"
+    required: false
+    default: ""
+  vcs-message:
+    description: "--vcs-message: the commit message (controls stripped, capped at 4096 characters)"
+    required: false
+    default: ""
+  metadata:
+    description: "--metadata: a JSON object, at most 64 KiB. Never put a token, a secret or a Vault path in it (refused)"
+    required: false
+    default: ""
+  ak-version:
+    description: "The ak release; must be pinned in ../../install.ts"
+    required: false
+    default: "1.12.0"
+  install:
+    description: "false → ak is already on PATH (an earlier step of this job installed it)"
+    required: false
+    default: "true"
+outputs:
+  build-id:
+    description: "The new build's id (a UUID)"
+    value: ${{ steps.id.outputs.build-id }}
+  output-file:
+    description: "The file holding ak's JSON output"
+    value: ${{ steps.run.outputs.output-file }}
+runs:
+  using: composite
+  steps:
+    - name: 🧮 validate inputs → ak builds create arguments
+      id: prep
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        BUILD_NAME: ${{ inputs.name }}
+        BUILD_NUMBER: ${{ inputs.number }}
+        AGENT: ${{ inputs.agent }}
+        STARTED_AT: ${{ inputs.started-at }}
+        VCS_URL: ${{ inputs.vcs-url }}
+        VCS_REVISION: ${{ inputs.vcs-revision }}
+        VCS_BRANCH: ${{ inputs.vcs-branch }}
+        VCS_MESSAGE: ${{ inputs.vcs-message }}
+        METADATA: ${{ inputs.metadata }}
+      with:
+        script: |
+          const { prepareCreate } = await import(`${process.env.LIB}/record.ts`);
+          await prepareCreate({ core, exec, github, context });
+    - name: ⬇️ install ak ${{ inputs.ak-version }} (sha256-pinned)
+      if: inputs.install == 'true'
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_VERSION: ${{ inputs.ak-version }}
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/install.ts`);
+          await run({ core, exec, github, context });
+    - name: 🧾 ak builds create
+      id: run
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        CAPABILITY: ${{ github.action_path }}/../..
+        AK_URL: ${{ inputs.url }}
+        AK_TOKEN_IN: ${{ inputs.token }}
+        AK_ARGS: ${{ steps.prep.outputs.args }}
+        AK_FORMAT_IN: json
+      with:
+        script: |
+          const { default: run } = await import(`${process.env.CAPABILITY}/run.ts`);
+          await run({ core, exec, github, context });
+    - name: 🆔 build id
+      id: id
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      env:
+        LIB: ${{ github.action_path }}/../lib
+        OUTPUT_FILE: ${{ steps.run.outputs.output-file }}
+      with:
+        script: |
+          const { readBuildId } = await import(`${process.env.LIB}/record.ts`);
+          await readBuildId({ core, exec, github, context });
