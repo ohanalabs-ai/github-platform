@@ -75,5 +75,13 @@ them; each is to be migrated so the client does the join, the fetch and the conc
   `gitops-argocd-group.yaml`, `vionix-cicd-setup.yaml`, `vionix-config-stream-setup.yaml`, `vionix-pr-sha-pinning.yaml`;
 - actions that log in themselves: `actions/docker/attest`, `actions/build/signer/vault-transit`,
   `actions/build/cicd-context`, `actions/gitops/argocd-refresh`;
-- `concurrency:` inside reusables: `docker-multiarch-cicd.yaml`, `helm-chart-cicd.yaml`, `oci-build-cicd.yaml`,
+- `concurrency:` inside reusables: `helm-chart-cicd.yaml`, `oci-build-cicd.yaml`,
   `pr-security-synchronizer.yaml`, `vionix-config-stream-setup.yaml`.
+
+## Accepted as is (owner decision 2027-01-01)
+
+These existed before this specification and stay exactly as they are. Do not migrate, widen or copy them:
+
+- `docker-multiarch-cicd.yaml`, the workflow-level `concurrency` group (`${{ github.workflow }}-${{ github.event_name }}-…
+  -${{ inputs.image-name-suffix }}-${{ inputs.docker-compose-target-service }}`, `cancel-in-progress: false`). It is the
+  same as before PR #107; PR #109 removed only the job-level groups #107 had added.
