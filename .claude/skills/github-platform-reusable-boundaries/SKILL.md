@@ -52,9 +52,12 @@ git diff origin/main...HEAD -- '.github/workflows/*.yaml' '.github/workflows/*.y
   | grep -nE '^\+.*(concurrency:|tailscale/(join|connect)|tailscale/github-action|secrets/vault/|vault-action|login-action|/auth/ci/token)'
 ```
 
-Existing exceptions predate the rule and are tracked for migration (signing reusables, `docker-multiarch-cicd`'s
-workflow-level `concurrency`, and others; the full list is in `CONTRIBUTING.md`). **Do not copy them**, and do not use
-them as precedent.
+Existing exceptions predate the rule and are tracked for migration (signing reusables and others; the full list is in
+`CONTRIBUTING.md`). **Do not copy them**, and do not use them as precedent.
+
+`docker-multiarch-cicd.yaml`'s workflow-level `concurrency` group (line ~412) is **accepted as is** (owner decision
+2027-01-01): it existed before PR #107. Leave it exactly as it is. Do not "fix" it, move it, add `queue`, or add more
+groups next to it.
 
 ## History: why this skill exists
 
